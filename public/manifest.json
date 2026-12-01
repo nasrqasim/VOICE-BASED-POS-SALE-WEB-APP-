@@ -1,0 +1,44 @@
+{
+  "name": "Business ERP - Voice POS",
+  "short_name": "ERP",
+  "description": "Offline-first POS and Business Management System for Pakistani businesses",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#14213D",
+  "background_color": "#F5F7FA",
+  "lang": "en",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["business", "finance", "productivity"],
+  "shortcuts": [
+    {
+      "name": "Voice POS",
+      "url": "/voice-pos",
+      "description": "Open Voice POS"
+    },
+    {
+      "name": "Manual POS",
+      "url": "/pos",
+      "description": "Open Manual POS"
+    },
+    {
+      "name": "Dashboard",
+      "url": "/dashboard",
+      "description": "Business Dashboard"
+    }
+  ]
+}
