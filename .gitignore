@@ -9,6 +9,7 @@ next-env.d.ts
 
 # Local SQLite database, backups & uploads (keep production data out of Git)
 data/
+voice-engine/
 *.db
 *.db-wal
 *.db-shm

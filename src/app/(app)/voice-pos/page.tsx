@@ -46,6 +46,7 @@ import {
   type MappedSpeechError,
   type RecognitionTelemetry,
 } from '@/lib/voice/recognition';
+import { OfflineAudioVadRecorder } from '@/lib/voice/offline-recorder';
 import {
   advanceConversation,
   computeDraftTotals,
@@ -73,7 +74,10 @@ export default function VoicePOSPage() {
   const [audioActive, setAudioActive] = useState(false);
   const [speechActive, setSpeechActive] = useState(false);
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [engineMode, setEngineMode] = useState<'offline-whisper' | 'web-speech-api'>('offline-whisper');
+  const [whisperAvailable, setWhisperAvailable] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
+  const offlineRecRef = useRef<OfflineAudioVadRecorder | null>(null);
 
   const [transcript, setTranscript] = useState('');
   const [finalTranscript, setFinalTranscript] = useState('');
@@ -561,8 +565,26 @@ export default function VoicePOSPage() {
 
     recServiceRef.current = svc;
 
+    // Check if local offline whisper.cpp engine is ready
+    fetch('/api/voice/transcribe')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.available) {
+          setWhisperAvailable(true);
+          setEngineMode('offline-whisper');
+          setSpeechSupported(true);
+          setSessionState((prev) => (prev === 'unsupported' ? 'idle' : prev));
+          setStatusMsg(`Offline Whisper.cpp (${d.modelName}) ready. Tap microphone and speak.`);
+        } else {
+          setWhisperAvailable(false);
+          setEngineMode('web-speech-api');
+        }
+      })
+      .catch(() => {});
+
     return () => {
       svc.destroy();
+      offlineRecRef.current?.stop();
       SpeechSynthesisService.stop();
     };
   }, []);
@@ -584,6 +606,64 @@ export default function VoicePOSPage() {
     svc.setBaseTranscript(transcript);
 
     const activeLang = langOverride || settings.defaultLang;
+
+    if (engineMode === 'offline-whisper' && whisperAvailable) {
+      if (!offlineRecRef.current) {
+        offlineRecRef.current = new OfflineAudioVadRecorder({
+          onLevel: (lvl, spk) => {
+            setAudioActive(lvl > 0.05);
+            setSpeechActive(spk);
+          },
+          onStateChange: (active) => {
+            if (active) {
+              setSessionState('listening');
+              setStatusMsg(`Listening Offline (Whisper.cpp • ${activeLang})… Speak complete sentences naturally.`);
+              setTelemetry((t) => ({ ...t, instanceStatus: 'offline-whisper-listening', startedAt: new Date().toLocaleTimeString(), audioCaptureActive: true }));
+            }
+          },
+          onError: (code, msg) => {
+            setLastError({ code, title: 'Microphone Error', message: msg, recoverable: true });
+            setSessionState('error');
+            setStatusMsg(msg);
+          },
+          onUtteranceReady: async (wavBlob) => {
+            setInterimText('Transcribing locally offline…');
+            try {
+              const fd = new FormData();
+              fd.append('audio', wavBlob, 'speech.wav');
+              fd.append('language', activeLang.startsWith('ur') ? 'ur' : 'en');
+              const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'Local Whisper transcription failed');
+              const piece = (data.text || '').trim();
+              setInterimText('');
+              if (piece) {
+                setFinalTranscript((prev) => {
+                  const combined = prev ? `${prev.trim()} ${piece}` : piece;
+                  setTranscript(combined);
+                  return combined;
+                });
+                setTelemetry((t) => ({
+                  ...t,
+                  lastResultAt: new Date().toLocaleTimeString(),
+                  totalResultsCount: t.totalResultsCount + 1,
+                  finalResultsCount: t.finalResultsCount + 1,
+                  lastRecognizedWords: piece.slice(-80),
+                }));
+              }
+            } catch (err: unknown) {
+              setInterimText('');
+              setLastError({ code: 'whisper-error', title: 'Local Transcription Error', message: (err as Error).message, recoverable: true });
+            }
+          },
+        });
+      }
+      await offlineRecRef.current.start();
+      VoicePermissionManager.queryStatus().then(setPermStatus);
+      VoicePermissionManager.hasAudioInputDevice().then(setHasMicDevice);
+      return;
+    }
+
     await svc.start({
       lang: activeLang,
       continuous: true,
@@ -598,6 +678,15 @@ export default function VoicePOSPage() {
   }
 
   function stopListening() {
+    if (offlineRecRef.current?.getIsRunning()) {
+      offlineRecRef.current.flushUtterance();
+      offlineRecRef.current.stop();
+      setAudioActive(false);
+      setSpeechActive(false);
+      setSessionState('idle');
+      setStatusMsg('Listening stopped. Review the complete transcript and click "Process Command".');
+      return;
+    }
     setSessionState('processing');
     setStatusMsg('Stopping microphone and preserving transcript…');
     recServiceRef.current?.stop();
@@ -672,6 +761,20 @@ export default function VoicePOSPage() {
               {isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
               {isOnline ? 'Online' : 'Offline (Text Mode Ready)'}
             </span>
+
+            {/* Engine Mode Selector */}
+            <select
+              aria-label="Speech Recognition Engine"
+              value={engineMode}
+              onChange={(e) => setEngineMode(e.target.value as 'offline-whisper' | 'web-speech-api')}
+              className="px-3 py-1.5 rounded-lg border text-xs bg-white font-medium"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <option value="offline-whisper" disabled={!whisperAvailable}>
+                {whisperAvailable ? 'Offline Whisper.cpp (Local)' : 'Offline Whisper (Not Ready)'}
+              </option>
+              <option value="web-speech-api">Browser Web Speech API</option>
+            </select>
 
             {/* Mode Selector */}
             <select

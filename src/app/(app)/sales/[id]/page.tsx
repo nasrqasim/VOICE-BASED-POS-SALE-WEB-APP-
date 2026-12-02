@@ -35,6 +35,17 @@ export default function SaleDetailPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    const onVoiceAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === 'print_invoice' && sale && !sale.is_cancelled) {
+        openThermalPrintWindow(sale, company, company.paper_size === '58mm' ? '58mm' : '80mm', custBal);
+      }
+    };
+    window.addEventListener('erp-voice-action', onVoiceAction);
+    return () => window.removeEventListener('erp-voice-action', onVoiceAction);
+  }, [sale, company, custBal]);
+
   async function handleCancel() {
     if (!cancelReason.trim()) return;
     setCancelling(true);

@@ -34,6 +34,12 @@ export default function ExpensesPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    const onRefresh = () => load();
+    window.addEventListener('erp-voice-refresh', onRefresh);
+    return () => window.removeEventListener('erp-voice-refresh', onRefresh);
+  }, [load]);
+
   async function handleAdd() {
     if (!categoryId || !accountId || amountPkr <= 0) {
       setToast({ msg: 'Fill all required fields', type: 'error' });

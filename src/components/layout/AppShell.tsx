@@ -12,6 +12,8 @@ import {
   TrendingUp, AlertTriangle, Wifi, WifiOff
 } from 'lucide-react';
 import type { SessionUser as SU } from '@/lib/auth/session';
+import { VoiceAssistantProvider } from '@/components/voice/VoiceAssistantProvider';
+import { GlobalVoiceBar } from '@/components/voice/GlobalVoiceBar';
 
 type NavItem = {
   label: string;
@@ -90,6 +92,14 @@ interface AppShellProps {
 }
 
 export function AppShell({ user, children }: AppShellProps) {
+  return (
+    <VoiceAssistantProvider>
+      <AppShellInner user={user}>{children}</AppShellInner>
+    </VoiceAssistantProvider>
+  );
+}
+
+function AppShellInner({ user, children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -367,6 +377,9 @@ export function AppShell({ user, children }: AppShellProps) {
 
         {/* Page content */}
         <main className="flex-1 overflow-y-auto">{children}</main>
+
+        {/* Persistent Offline Global Voice Assistant */}
+        <GlobalVoiceBar />
       </div>
     </div>
   );
