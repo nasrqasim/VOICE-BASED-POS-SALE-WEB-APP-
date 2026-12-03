@@ -5,6 +5,7 @@ import { PageHeader, Button, DateFilter, Table, Tr, Td, Badge } from '@/componen
 import { formatPKR, formatQty, todayISO } from '@/lib/utils/money';
 import { exportTableToPDF, exportTableToExcel } from '@/lib/export/exports';
 import { openA4TablePrintWindow } from '@/components/print/A4PrintUtils';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 type ReportTab = 'pnl' | 'sales' | 'purchases' | 'stock' | 'receivables' | 'payables' | 'cash_flow' | 'journal';
 
@@ -24,6 +25,20 @@ export default function ReportsPage() {
   }, [tab, startDate, endDate]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'reports:select_tab') {
+        setTab(action.tab);
+      } else if (action.type === 'reports:print_report') {
+        const cfg = getExportConfig();
+        openA4TablePrintWindow({ companyName: 'Business ERP', subtitle: `${startDate} to ${endDate}`, ...cfg });
+      } else if (action.type === 'reports:export_excel') {
+        const cfg = getExportConfig();
+        exportTableToExcel({ subtitle: `${startDate} to ${endDate}`, ...cfg, fileName: `${tab}-report.xlsx` });
+      }
+    });
+  });
 
   const pnl = data.pnl as {
     grossItemSales: number; billedCharges: number; grossSales: number; salesReturns: number;

@@ -96,13 +96,18 @@ export class OfflineAudioVadRecorder {
   private noiseFloor = 0.008;
   private lastSpeechAt = 0;
   private utteranceStartedAt = 0;
-  private readonly preRollMaxChunks = 5; // ~0.4s
-  private readonly silenceHangoverMs = 950;
-  private readonly maxUtteranceMs = 14000;
+  private readonly preRollMaxChunks = 6; // ~0.5s
+  private readonly silenceHangoverMs = 1350;
+  private readonly maxUtteranceMs = 25000;
   private readonly minUtteranceSamples = 16000 * 0.35; // 350ms
+  private restartCount = 0;
 
   constructor(callbacks: OfflineRecorderCallbacks = {}) {
     this.callbacks = callbacks;
+  }
+
+  public getRestartCount(): number {
+    return this.restartCount;
   }
 
   public setMutedForTTS(muted: boolean): void {
@@ -162,6 +167,22 @@ export class OfflineAudioVadRecorder {
       this.sourceNode.connect(this.processorNode);
       this.processorNode.connect(this.silentGain);
       this.silentGain.connect(this.audioCtx.destination);
+
+      // Monitor OS audio track or AudioContext interruptions and surface recoverable error
+      const tracks = this.stream.getAudioTracks();
+      if (tracks[0]) {
+        tracks[0].onended = () => {
+          if (this.isRunning) {
+            this.restartCount += 1;
+            this.callbacks.onError?.('track-ended', 'Microphone audio stream disconnected. Attempting recovery…');
+          }
+        };
+      }
+      this.audioCtx.onstatechange = () => {
+        if (this.isRunning && this.audioCtx?.state === 'suspended') {
+          this.audioCtx.resume().catch(() => {});
+        }
+      };
 
       this.isRunning = true;
       this.callbacks.onStateChange?.(true);

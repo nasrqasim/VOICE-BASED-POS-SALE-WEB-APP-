@@ -1,6 +1,7 @@
 /**
- * Global Voice Command Interpreter, Wake-Word Detector & Multi-Step Workflow Engine.
- * Works 100% locally offline across every ERP module without external AI APIs.
+ * Global Voice Command Interpreter, Wake-Word Detector, Multilingual Alias Registry,
+ * Sequential Command Splitter, and Multi-Step Workflow Engine.
+ * Runs 100% locally offline across every ERP module.
  */
 
 import { normalizeDigits, replaceWordNumbers, rankEntityCandidates } from './parser';
@@ -10,16 +11,23 @@ export type GlobalVoiceState =
   | 'initializing'
   | 'waiting_for_wake_word'
   | 'wake_word_detected'
+  | 'active_conversation'
   | 'listening_for_command'
+  | 'capturing_command'
   | 'processing_command'
+  | 'assistant_speaking'
+  | 'waiting_for_next_command'
   | 'navigating'
   | 'filling_form'
   | 'waiting_for_confirmation'
   | 'saving_transaction'
   | 'printing'
   | 'completed'
-  | 'error'
   | 'paused'
+  | 'user_stopped'
+  | 'disconnected'
+  | 'recovering'
+  | 'error'
   | 'disabled';
 
 export type ActiveWorkflowKind =
@@ -27,13 +35,32 @@ export type ActiveWorkflowKind =
   | 'customer_create'
   | 'customer_edit'
   | 'customer_receipt'
+  | 'vendor_create'
   | 'sale'
   | 'purchase'
   | 'expense'
   | 'transfer'
   | 'item_create'
   | 'stock_adjust'
+  | 'discard_confirm'
   | 'clarify_entity';
+
+export type QueuedActionStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'waiting_for_user'
+  | 'cancelled';
+
+export interface QueuedAction {
+  id: string;
+  rawClause: string;
+  intent: string;
+  requiredPage?: string;
+  status: QueuedActionStatus;
+  result?: string;
+}
 
 export interface CustomerCreateDraft {
   name: string;
@@ -41,6 +68,14 @@ export interface CustomerCreateDraft {
   address: string;
   openingBalancePkr: number;
   openingBalanceType: 'due' | 'advance' | null;
+}
+
+export interface VendorCreateDraft {
+  name: string;
+  phone: string;
+  address: string;
+  openingBalancePkr: number;
+  openingBalanceType: 'payable' | 'advance' | null;
 }
 
 export interface ReceiptDraft {
@@ -129,222 +164,363 @@ export function detectWakeWord(rawText: string): WakeWordResult {
   const cleaned = rawText.trim();
   if (!cleaned) return { detected: false, commandAfterWakeWord: '' };
 
-  // Match "system", "hey system", "ok system", and close phonetic/Urdu variants at start or standalone
-  const wakeRe = /^(?:hey\s+|ok(?:ay)?\s+|hi\s+|hello\s+)?(?:(?:system|sys\s*tem|sestem|cistem)\b|(?:سیستم|سسٹم)(?=\s|[,.:;!?-]|$))[\s,.:;!?-]*(.*)$/i;
+  const wakeRe =
+    /^(?:hey\s+|ok(?:ay)?\s+|hi\s+|hello\s+)?(?:(?:system|sys\s*tem|sestem|cistem)\b|(?:سیستم|سسٹم)(?=\s|[,.:;!?-]|$))[\s,.:;!?-]*(.*)$/i;
   const m = cleaned.match(wakeRe);
   if (m) {
-    return {
-      detected: true,
-      commandAfterWakeWord: (m[1] || '').trim(),
-    };
+    return { detected: true, commandAfterWakeWord: (m[1] || '').trim() };
   }
 
-  // Also check if wake word appears after a brief filler word in noisy shop speech
-  const midRe = /(?:^|\s)(?:(?:system|sys\s*tem)\b|(?:سیستم|سسٹم)(?=\s|[,.:;!?-]|$))[\s,.:;!?-]*(.*)$/i;
+  const midRe =
+    /(?:^|\s)(?:(?:system|sys\s*tem)\b|(?:سیستم|سسٹم)(?=\s|[,.:;!?-]|$))[\s,.:;!?-]*(.*)$/i;
   const m2 = cleaned.match(midRe);
   if (m2) {
-    return {
-      detected: true,
-      commandAfterWakeWord: (m2[1] || '').trim(),
-    };
+    return { detected: true, commandAfterWakeWord: (m2[1] || '').trim() };
   }
 
   return { detected: false, commandAfterWakeWord: cleaned };
 }
 
 export type GlobalControlAction =
-  | 'STOP'
+  | 'STOP_PERMANENT'
   | 'PAUSE'
   | 'RESUME'
   | 'REPEAT'
   | 'CANCEL'
+  | 'CLEAR_CONVERSATION'
   | 'GO_BACK'
   | 'OPEN_DASHBOARD'
-  | 'DISABLE_VOICE'
   | 'HELP';
 
 export function detectGlobalControl(rawText: string): GlobalControlAction | null {
   const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
   if (!lower) return null;
 
-  if (/^(turn\s+voice\s+off|disable\s+voice|voice\s+off|mic\s+off)$/.test(lower)) return 'DISABLE_VOICE';
-  if (/^(stop|stop\s+listening|band\s+karo|ruko\s+band\s+karo)$/.test(lower)) return 'STOP';
+  if (/^(turn\s+(?:off\s+)?voice(?:\s+assistant)?(?:\s+off)?|voice\s+off|disable\s+voice|stop\s+listening\s+permanently|mic\s+off|band\s+kar\s+do\s+voice)$/.test(lower)) {
+    return 'STOP_PERMANENT';
+  }
   if (/^(pause|pause\s+listening|ruko|thairo)$/.test(lower)) return 'PAUSE';
-  if (/^(resume|resume\s+listening|dobara\s+chalu|start\s+listening)$/.test(lower)) return 'RESUME';
+  if (/^(resume|resume\s+listening|continue|dobara\s+chalu|start\s+listening)$/.test(lower)) return 'RESUME';
   if (/^(repeat|repeat\s+last|dobara\s+bolo|kya\s+kaha)$/.test(lower)) return 'REPEAT';
-  if (/^(cancel\s+current\s+task|cancel\s+this|cancel\s+task|cancel\s+it|discard)$/.test(lower)) return 'CANCEL';
-  if (/^(go\s+back|back|peeche\s+jao|wapas\s+jao)$/.test(lower)) return 'GO_BACK';
-  if (/^(open\s+dashboard|go\s+to\s+dashboard|dashboard|home)$/.test(lower)) return 'OPEN_DASHBOARD';
+  if (/^(clear\s+conversation|clear\s+history|reset\s+conversation)$/.test(lower)) return 'CLEAR_CONVERSATION';
+  if (/^(cancel\s+current\s+task|cancel\s+task)$/.test(lower)) return 'CANCEL';
+  if (/^(go\s+back|back|peeche\s+jao|pichlay\s+page\s+par\s+jao|wapas\s+jao)$/.test(lower)) return 'GO_BACK';
+  if (/^(?:(?:open|go\s+to|return\s+to)\s+(?:the\s+)?dashboard|dashboard(?:\s+par\s+(?:wapas\s+)?jao|\s+kholo)?|home)$/.test(lower)) {
+    return 'OPEN_DASHBOARD';
+  }
   if (/^(help|commands|kya\s+kar\s+sakte\s+ho)$/.test(lower)) return 'HELP';
   return null;
 }
 
 export function isExplicitConfirmation(rawText: string): boolean {
   const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
-  // Strict: never accept empty string, silence, or ambiguous "okay" alone
-  return /^(confirm|yes|yes\s+save|yes\s+save\s+it|yes\s+confirm|save|save\s+it|save\s+this|confirm\s+sale|confirm\s+purchase|confirm\s+saving|save\s+this\s+transaction|haan|ji\s+haan|haan\s+save|confirm\s+karo|save\s+karo|محفوظ\s+کریں)$/.test(
+  return /^(confirm|yes|yes\s+save|yes\s+save\s+it|yes\s+confirm|yes\s+discard|discard|discard\s+it|save|save\s+it|save\s+this|confirm\s+sale|confirm\s+purchase|confirm\s+saving|save\s+this\s+transaction|haan|ji\s+haan|haan\s+save|confirm\s+karo|save\s+karo|محفوظ\s+کریں)$/.test(
     lower
   );
 }
 
 export function isExplicitRejection(rawText: string): boolean {
   const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
-  return /^(no|no\s+cancel|cancel|nahi|nahin|mat\s+karo|discard|abort)$/.test(lower);
+  return /^(no|no\s+cancel|cancel|cancel\s+it|keep\s+it|nahi|nahin|mat\s+karo|abort)$/.test(lower);
 }
+
+/**
+ * Splits a multi-step spoken instruction into sequential executable clauses
+ * without breaking field lists (like "name Nasr, phone 03001234567, address Hub").
+ */
+const CLAUSE_START_VERBS =
+  /^(?:and\s+)?(?:then\s+)?(?:now\s+)?(?:phir\s+)?(?:aur\s+)?(?:open\b|go\s+to\b|return\s+to\b|navigate\b|click\b|press\b|tap\b|create\b|add\b|make\b|start\b|enter\b|set\b|put\b|save\b|confirm\b|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|filter\b|export\b|clear\b|repeat\b|pause\b|resume\b|prepare\b|customer\s+save\b|vendor\s+save\b|expense\s+save\b|is\s+form\b|customers?\s+(?:page|kholo)|vendors?\s+(?:page|wale|kholo)|sales?\s+(?:page|kholo)|purchases?\s+(?:page|kholo)|expenses?\s+(?:page|wale|kholo)|dashboard\b)/i;
+
+export function splitSequentialCommands(rawText: string): string[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  // First split explicit strong sequence boundaries without matching inside words like "address"
+  const roughParts = trimmed
+    .split(/\s*(?:\band\s+then\b|\baur\s+phir\b|\bthen\b|\bphir\b|;)\s*|(?:\s*,\s*|\s+\band\b\s+|\s+\baur\b\s+)(?=(?:open\b|go\s+to\b|return\s+to\b|click\b|press\b|create\b|add\b|make\b|save\b|confirm\b|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|enter\s+(?:the\s+)?(?:name|phone|address)\b|prepare\b|now\s+|customer\s+save\b|vendor\s+save\b|customers?\s+page\b|vendors?\s+page\b|sales?\s+page\b|expense\s+page\b|dashboard\b))/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (roughParts.length <= 1) return [trimmed];
+
+  // Re-attach accidental splits that don't actually start a new action
+  const merged: string[] = [];
+  for (const part of roughParts) {
+    if (merged.length === 0) {
+      merged.push(part);
+    } else if (CLAUSE_START_VERBS.test(part)) {
+      merged.push(part);
+    } else {
+      merged[merged.length - 1] = `${merged[merged.length - 1]}, ${part}`;
+    }
+  }
+  return merged;
+}
+
+export interface PageRouteDefinition {
+  path: string;
+  label: string;
+  permission?: string;
+  availableActions: string[];
+  patterns: RegExp[];
+}
+
+export const ROUTE_REGISTRY: PageRouteDefinition[] = [
+  {
+    path: '/dashboard',
+    label: 'Dashboard',
+    availableActions: ['view KPIs', 'open any module', 'print summary'],
+    patterns: [
+      /\b(open|go\s+to|return\s+to|show)\s+(the\s+)?dashboard\b/i,
+      /\bdashboard\s+(?:par\s+(?:wapas\s+)?jao|kholo)\b/i,
+    ],
+  },
+  {
+    path: '/customers/ledgers',
+    label: 'Customer Ledgers',
+    permission: 'customers.view',
+    availableActions: ['view customer balances', 'filter unpaid dues', 'open individual ledger'],
+    patterns: [
+      /\b(customer\s+ledgers?|unpaid\s+customer\s+balances?|receivables?)\b/i,
+      /\bcustomer\s+khata\s+(?:kholo|page)\b/i,
+    ],
+  },
+  {
+    path: '/customers',
+    label: 'Customers',
+    permission: 'customers.view',
+    availableActions: ['Add New Customer', 'search customers', 'open customer ledger', 'archive customer'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?customers?(\s+page)?\b/i,
+      /\bcustomers?\s+(?:wala\s+|wale\s+)?(?:page\s+)?(?:par\s+jao|kholo)\b/i,
+      /\bcustomers?\s+open\s+karo\b/i,
+    ],
+  },
+  {
+    path: '/vendors/ledgers',
+    label: 'Vendor Ledgers',
+    permission: 'vendors.view',
+    availableActions: ['view vendor payables', 'open vendor ledger'],
+    patterns: [/\b(vendor\s+ledgers?|supplier\s+ledgers?|payables?)\b/i],
+  },
+  {
+    path: '/vendors',
+    label: 'Vendors',
+    permission: 'vendors.view',
+    availableActions: ['Add New Vendor', 'search vendors', 'open vendor ledger'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?(vendors?|suppliers?)(\s+page)?\b/i,
+      /\b(vendors?|suppliers?)\s+(?:wala\s+|wale\s+)?(?:page\s+)?(?:par\s+jao|kholo|open\s+karo)\b/i,
+    ],
+  },
+  {
+    path: '/voice-pos',
+    label: 'Voice POS',
+    permission: 'sales.create',
+    availableActions: ['dictate sale', 'confirm sale', 'print thermal receipt'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?voice\s+pos\b/i],
+  },
+  {
+    path: '/pos',
+    label: 'Manual POS',
+    permission: 'sales.create',
+    availableActions: ['select customer', 'add items', 'split payment', 'complete sale'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(manual\s+)?pos(\s+page)?\b/i],
+  },
+  {
+    path: '/sales',
+    label: 'Sales',
+    permission: 'sales.view',
+    availableActions: ['search invoices', 'open invoice', 'filter today sales', 'export sales'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?sales(\s+invoices?|\s+history|\s+page)?\b/i,
+      /\bsales?\s+(?:wala\s+|wale\s+)?(?:page\s+)?(?:par\s+jao|kholo|open\s+karo)\b/i,
+    ],
+  },
+  {
+    path: '/purchases/new',
+    label: 'New Purchase',
+    permission: 'purchases.create',
+    availableActions: ['select vendor', 'add purchase items', 'save purchase'],
+    patterns: [/\b(open|go\s+to)\s+new\s+purchase\b/i],
+  },
+  {
+    path: '/purchases',
+    label: 'Purchases',
+    permission: 'purchases.view',
+    availableActions: ['new purchase', 'search purchases', 'open purchase invoice'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?purchases?(\s+page)?\b/i,
+      /\bpurchases?\s+(?:wala\s+|wale\s+)?(?:page\s+)?(?:par\s+jao|kholo|open\s+karo)\b/i,
+      /\blast\s+ten\s+purchases\b/i,
+    ],
+  },
+  {
+    path: '/finance/cash-receipts',
+    label: 'Cash Receipts',
+    permission: 'finance.manage',
+    availableActions: ['record cash receipt', 'print receipt'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(cash\s+receipts?|receipts?)\b/i],
+  },
+  {
+    path: '/finance/cash-payments',
+    label: 'Cash Payments',
+    permission: 'finance.manage',
+    availableActions: ['record cash payment'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(cash\s+payments?|payments?)\b/i],
+  },
+  {
+    path: '/finance/bank-receipts',
+    label: 'Bank Receipts',
+    permission: 'finance.manage',
+    availableActions: ['record bank receipt'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?bank\s+receipts?\b/i],
+  },
+  {
+    path: '/finance/bank-payments',
+    label: 'Bank Payments',
+    permission: 'finance.manage',
+    availableActions: ['record bank payment'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?bank\s+payments?\b/i],
+  },
+  {
+    path: '/finance/cash',
+    label: 'Cash & Bank',
+    permission: 'finance.manage',
+    availableActions: ['view cash balance', 'view cash ledger', 'print cash book'],
+    patterns: [
+      /\b(open|go\s+to)\s+(the\s+)?(cash\s+and\s+bank|cash\s+book|cash\s+management|cash\s+ledger)\b/i,
+      /\bcash\s+(?:book|page)\s+(?:par\s+jao|kholo)\b/i,
+    ],
+  },
+  {
+    path: '/finance/banks',
+    label: 'Bank Management',
+    permission: 'finance.manage',
+    availableActions: ['view bank balances', 'add bank account'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(bank\s+ledger|bank\s+management|banks?)\b/i],
+  },
+  {
+    path: '/finance/transfers',
+    label: 'Bank Transfers',
+    permission: 'finance.manage',
+    availableActions: ['transfer cash to bank', 'withdraw bank to cash'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(bank\s+)?transfers?\b/i],
+  },
+  {
+    path: '/finance/expenses',
+    label: 'Expenses',
+    permission: 'finance.manage',
+    availableActions: ['record expense', 'filter expenses', 'print expense report'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?expenses?(\s+page)?\b/i,
+      /\bexpenses?\s+(?:wala\s+|wale\s+)?(?:page\s+)?(?:par\s+jao|kholo|open\s+karo)\b/i,
+    ],
+  },
+  {
+    path: '/items?lowStock=1',
+    label: 'Low Stock Items',
+    permission: 'inventory.view',
+    availableActions: ['view low stock', 'adjust stock'],
+    patterns: [/\b(low[\s-]stock\s+(products?|items?)|zero\s+stock)\b/i],
+  },
+  {
+    path: '/stock/adjustments',
+    label: 'Stock Adjustments',
+    permission: 'inventory.manage',
+    availableActions: ['increase stock', 'decrease stock'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?stock\s+adjustments?\b/i],
+  },
+  {
+    path: '/items/categories',
+    label: 'Item Categories',
+    permission: 'inventory.view',
+    availableActions: ['view categories', 'add category'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?categories\b/i],
+  },
+  {
+    path: '/items',
+    label: 'Inventory & Products',
+    permission: 'inventory.view',
+    availableActions: ['Add Item', 'edit aliases', 'search products', 'view stock ledger'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?(inventory|items?|products?)(\s+page)?\b/i,
+      /\b(inventory|items?|products?)\s+(?:wala\s+|wale\s+)?(?:page\s+)?(?:par\s+jao|kholo|open\s+karo)\b/i,
+    ],
+  },
+  {
+    path: '/stock',
+    label: 'Stock Ledger',
+    permission: 'inventory.view',
+    availableActions: ['view stock valuation', 'view stock movements'],
+    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?(stock\s+ledger|stock\s+report|inventory\s+valuation|product\s+movement)\b/i],
+  },
+  {
+    path: '/staff/attendance',
+    label: 'Staff Attendance',
+    permission: 'staff.manage',
+    availableActions: ['mark attendance'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?attendance\b/i],
+  },
+  {
+    path: '/staff/payroll',
+    label: 'Staff Payroll',
+    permission: 'staff.manage',
+    availableActions: ['generate payroll', 'pay salary'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(payroll|salary|salaries)\b/i],
+  },
+  {
+    path: '/staff',
+    label: 'Staff Management',
+    permission: 'staff.manage',
+    availableActions: ['add staff', 'manage staff'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?staff\b/i],
+  },
+  {
+    path: '/reports',
+    label: 'Reports',
+    permission: 'reports.view',
+    availableActions: ['P&L', 'Sales Report', 'Purchase Report', 'Stock Report', 'Print', 'Export Excel'],
+    patterns: [
+      /\b(open|go\s+to|show)\s+(the\s+)?reports?(\s+page)?\b/i,
+      /\baaj\s+ki\s+report\b|\breports?\s+(?:par\s+jao|kholo)\b/i,
+    ],
+  },
+  {
+    path: '/backup',
+    label: 'Backup & Restore',
+    permission: 'settings.manage',
+    availableActions: ['create backup', 'download backup'],
+    patterns: [/\b(open|go\s+to)\s+(the\s+)?(backup\s+and\s+restore|backup|restore)\b/i],
+  },
+  {
+    path: '/settings',
+    label: 'Settings',
+    permission: 'settings.manage',
+    availableActions: ['update company settings', 'manage users'],
+    patterns: [
+      /\b(open|go\s+to)\s+(the\s+)?(settings?|user\s+management|users)\b/i,
+    ],
+  },
+  {
+    path: '/audit',
+    label: 'Audit Logs',
+    permission: 'settings.manage',
+    availableActions: ['view audit trail'],
+    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?audit(\s+logs?)?\b/i],
+  },
+];
 
 export interface NavigationRouteMatch {
   path: string;
   label: string;
-  queryAction?: string;
+  permission?: string;
 }
-
-const ROUTE_REGISTRY: Array<{ patterns: RegExp[]; path: string; label: string; queryAction?: string }> = [
-  {
-    patterns: [/\b(customer\s+ledgers?|unpaid\s+customer\s+balances?|receivables?)\b/i],
-    path: '/customers/ledgers',
-    label: 'Customer Ledgers',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?customers?\b/i],
-    path: '/customers',
-    label: 'Customers',
-  },
-  {
-    patterns: [/\b(vendor\s+ledgers?|supplier\s+ledgers?|payables?)\b/i],
-    path: '/vendors/ledgers',
-    label: 'Vendor Ledgers',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?(vendors?|suppliers?)\b/i],
-    path: '/vendors',
-    label: 'Vendors',
-  },
-  {
-    patterns: [/\b(voice\s+pos)\b/i],
-    path: '/voice-pos',
-    label: 'Voice POS',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(manual\s+)?pos\b/i],
-    path: '/pos',
-    label: 'Point of Sale',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?(sales\s+invoices?|sales\s+history)\b/i],
-    path: '/sales',
-    label: 'Sales Invoices',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?purchases?\b/i, /\blast\s+ten\s+purchases\b/i],
-    path: '/purchases',
-    label: 'Purchases',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(cash\s+book|cash\s+management|cash\s+ledger)\b/i],
-    path: '/finance/cash',
-    label: 'Cash Management',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(bank\s+ledger|bank\s+management|banks?)\b/i],
-    path: '/finance/banks',
-    label: 'Bank Management',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(cash\s+receipts?)\b/i],
-    path: '/finance/cash-receipts',
-    label: 'Cash Receipts',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(cash\s+payments?)\b/i],
-    path: '/finance/cash-payments',
-    label: 'Cash Payments',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(bank\s+receipts?)\b/i],
-    path: '/finance/bank-receipts',
-    label: 'Bank Receipts',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(bank\s+payments?)\b/i],
-    path: '/finance/bank-payments',
-    label: 'Bank Payments',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?transfers?\b/i],
-    path: '/finance/transfers',
-    label: 'Bank & Cash Transfers',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?expenses?\b/i],
-    path: '/finance/expenses',
-    label: 'Expenses',
-  },
-  {
-    patterns: [/\b(low[\s-]stock\s+(products?|items?)|zero\s+stock)\b/i],
-    path: '/items?lowStock=1',
-    label: 'Low Stock Items',
-  },
-  {
-    patterns: [/\b(stock\s+adjustments?)\b/i],
-    path: '/stock/adjustments',
-    label: 'Stock Adjustments',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?(inventory|items?|products?)\b/i],
-    path: '/items',
-    label: 'Items & Inventory',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?(stock\s+ledger|stock\s+report|inventory\s+valuation|product\s+movement)\b/i],
-    path: '/stock',
-    label: 'Stock Ledger',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?categories\b/i],
-    path: '/items/categories',
-    label: 'Item Categories',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?attendance\b/i],
-    path: '/staff/attendance',
-    label: 'Staff Attendance',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(payroll|salary|salaries)\b/i],
-    path: '/staff/payroll',
-    label: 'Staff Payroll',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?staff\b/i],
-    path: '/staff',
-    label: 'Staff Management',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?reports?\b/i, /\baaj\s+ki\s+report\b/i],
-    path: '/reports',
-    label: 'Financial Reports',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?(backup|restore)\b/i],
-    path: '/backup',
-    label: 'Backup & Restore',
-  },
-  {
-    patterns: [/\b(open|go\s+to)\s+(the\s+)?settings?\b/i],
-    path: '/settings',
-    label: 'Settings',
-  },
-  {
-    patterns: [/\b(open|go\s+to|show)\s+(the\s+)?audit(\s+logs?)?\b/i],
-    path: '/audit',
-    label: 'Audit Logs',
-  },
-];
 
 export function matchDirectNavigation(rawText: string): NavigationRouteMatch | null {
   for (const r of ROUTE_REGISTRY) {
     if (r.patterns.some((p) => p.test(rawText))) {
-      return { path: r.path, label: r.label, queryAction: r.queryAction };
+      return { path: r.path, label: r.label, permission: r.permission };
     }
   }
   return null;
@@ -380,23 +556,37 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
   const detectedPhone = extractPhonePK(norm);
   if (detectedPhone) phone = detectedPhone;
 
-  // Name extraction: "name Ali Raza", "customer name Ali Raza", "Ali Raza, phone ..."
-  const nameRe1 = /(?:customer\s+name|name\s+is|name|naam)\s+([A-Za-z\u0600-\u06FF]+(?:\s+[A-Za-z\u0600-\u06FF]+){0,2}?)(?=\s*(?:,|phone|number|address|opening|debit|credit|balance|$))/i;
-  const nm1 = norm.match(nameRe1);
-  if (nm1 && nm1[1]) {
-    name = nm1[1].trim();
+  // Name extraction:
+  // "name Nasr", "customer name Ali Raza", "named Nasr", "ka naam Nasr rakho", "naam Nasr enter karo"
+  const namePatterns = [
+    /(?:customer\s+named|customer\s+name|named|name\s+is|name|ka\s+naam|naam)\s+([A-Za-z\u0600-\u06FF]+(?:\s+[A-Za-z\u0600-\u06FF]+){0,2}?)(?=\s*(?:,|phone|number|address|opening|debit|credit|balance|rakho|enter|karo|save|$))/i,
+  ];
+  let matchedName = '';
+  for (const re of namePatterns) {
+    const m = norm.match(re);
+    if (m && m[1]) {
+      matchedName = m[1].trim();
+      break;
+    }
+  }
+  if (matchedName) {
+    name = matchedName.replace(/\b(is|hai|rakho|enter|karo)\b$/i, '').trim();
   } else if (!name) {
-    // Check leading name before comma or phone keyword e.g. "Ali Raza, phone 03001234567"
-    const leadMatch = norm.match(/^([A-Za-z\u0600-\u06FF]+(?:\s+[A-Za-z\u0600-\u06FF]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\baddress\b|\bopening\b|$))/i);
+    const leadMatch = norm.match(
+      /^([A-Za-z\u0600-\u06FF]+(?:\s+[A-Za-z\u0600-\u06FF]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\baddress\b|\bopening\b|$))/i
+    );
     const candidate = leadMatch?.[1]?.trim() || '';
-    const ignoreWords = /^(create|new|customer|add|make|open|yes|no|save|confirm|debit|credit|due|advance|zero|none)$/i;
+    const ignoreWords =
+      /^(create|new|another|customer|vendor|add|make|open|enter|his|her|the|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|address)$/i;
     if (candidate && !ignoreWords.test(candidate) && !/^\d+$/.test(candidate)) {
       name = candidate;
     }
   }
 
   // Address extraction
-  const addrMatch = norm.match(/\baddress\s+(?:is\s+)?([A-Za-z0-9\u0600-\u06FF\s#-]+?)(?=\s*(?:,|phone|opening|debit|credit|balance|$))/i);
+  const addrMatch = norm.match(
+    /\baddress\s+(?:is\s+)?([A-Za-z0-9\u0600-\u06FF\s#-]+?)(?=\s*(?:,|phone|opening|debit|credit|balance|enter|karo|$))/i
+  );
   if (addrMatch && addrMatch[1]) {
     address = addrMatch[1].trim();
   }
@@ -409,7 +599,9 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
     const balMatch = norm.match(
       /(?:opening\s+(?:debit|credit|due|advance)?\s*balance|balance|debit|credit)\s*(?:is|of|:|=)?\s*(\d+(?:\.\d+)?)/i
     );
-    const balMatch2 = norm.match(/(\d+(?:\.\d+)?)\s*(?:rs|pkr|rupees|rupay)?\s*(?:opening\s+)?(?:debit|credit|due|advance)\b/i);
+    const balMatch2 = norm.match(
+      /(\d+(?:\.\d+)?)\s*(?:rs|pkr|rupees|rupay)?\s*(?:opening\s+)?(?:debit|credit|due|advance)\b/i
+    );
     if (balMatch) openingBalancePkr = parseFloat(balMatch[1]);
     else if (balMatch2) openingBalancePkr = parseFloat(balMatch2[1]);
   }
@@ -421,6 +613,28 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
   }
 
   return { name, phone, address, openingBalancePkr, openingBalanceType };
+}
+
+export function extractVendorFields(rawText: string, existing?: VendorCreateDraft): VendorCreateDraft {
+  const custLike = extractCustomerFields(
+    rawText,
+    existing
+      ? {
+          name: existing.name,
+          phone: existing.phone,
+          address: existing.address,
+          openingBalancePkr: existing.openingBalancePkr,
+          openingBalanceType: existing.openingBalanceType === 'payable' ? 'due' : existing.openingBalanceType,
+        }
+      : undefined
+  );
+  return {
+    name: custLike.name,
+    phone: custLike.phone,
+    address: custLike.address,
+    openingBalancePkr: custLike.openingBalancePkr,
+    openingBalanceType: custLike.openingBalanceType === 'due' ? 'payable' : custLike.openingBalanceType,
+  };
 }
 
 export function extractExpenseFields(
@@ -442,7 +656,6 @@ export function extractExpenseFields(
   if (/\b(bank|online|transfer|cheque)\b/i.test(lower)) method = 'bank';
   else if (/\b(cash|naqad)\b/i.test(lower)) method = 'cash';
 
-  // Match category against existing SQLite categories (Diesel -> Fuel if Diesel isn't its own category, or exact match)
   let categoryId = existing?.categoryId ?? null;
   let categoryName = existing?.categoryName ?? '';
   let unmatchedCategoryName: string | null = null;

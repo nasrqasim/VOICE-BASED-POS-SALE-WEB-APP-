@@ -6,6 +6,7 @@ import {
   Modal, ConfirmDialog, Toast, Pagination, BalanceCell
 } from '@/components/ui';
 import { formatPKR, toPaisa, fromPaisa, normalizePKPhone } from '@/lib/utils/money';
+import { reportActiveFormState, subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 interface Customer {
   id: number; code: string; name: string; phone: string; address: string;
@@ -58,6 +59,45 @@ export default function CustomersPage() {
     window.addEventListener('erp-voice-refresh', onRefresh);
     return () => window.removeEventListener('erp-voice-refresh', onRefresh);
   }, [load]);
+
+  // Report live form state & subscribe to semantic voice UI actions
+  useEffect(() => {
+    const isDirty = Boolean(
+      addOpen && (form.name.trim() || form.phone.trim() || form.address.trim() || form.openingBalancePaisa > 0)
+    );
+    reportActiveFormState({ page: '/customers', formName: addOpen ? 'Add Customer' : null, isOpen: addOpen, isDirty });
+  }, [addOpen, form]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'customers:open_add') {
+        if (action.reset) {
+          setForm({ name: '', phone: '', cnic: '', address: '', openingBalancePaisa: 0, openingBalanceType: 'due', notes: '' });
+        }
+        setAddOpen(true);
+      } else if (action.type === 'customers:fill_form') {
+        setAddOpen(true);
+        setForm((prev) => ({
+          ...prev,
+          name: action.fields.name !== undefined ? action.fields.name : prev.name,
+          phone: action.fields.phone !== undefined ? action.fields.phone : prev.phone,
+          address: action.fields.address !== undefined ? action.fields.address : prev.address,
+          openingBalancePaisa:
+            action.fields.openingBalancePkr !== undefined ? action.fields.openingBalancePkr : prev.openingBalancePaisa,
+          openingBalanceType:
+            action.fields.openingBalanceType !== undefined ? action.fields.openingBalanceType : prev.openingBalanceType,
+        }));
+      } else if (action.type === 'customers:cancel_form') {
+        setAddOpen(false);
+        setForm({ name: '', phone: '', cnic: '', address: '', openingBalancePaisa: 0, openingBalanceType: 'due', notes: '' });
+      } else if (action.type === 'customers:search') {
+        setSearch(action.query);
+        setPage(1);
+      } else if (action.type === 'customers:save_form') {
+        if (form.name.trim()) handleAdd();
+      }
+    });
+  });
 
   // Check URL param for auto-open
   useEffect(() => {

@@ -8,9 +8,11 @@ import {
   detectWakeWord,
   extractCustomerFields,
   extractExpenseFields,
+  extractVendorFields,
   isExplicitConfirmation,
   isExplicitRejection,
   matchDirectNavigation,
+  splitSequentialCommands,
 } from '../global-interpreter';
 import { computeRms, downsampleTo16k, encodeWav16kMono } from '../offline-recorder';
 import { getLocalWhisperStatus, transcribeAudioBuffer } from '../whisper-engine';
@@ -36,16 +38,55 @@ describe('Wake Word Detection ("SYSTEM") & Global Controls', () => {
     });
   });
 
-  it('recognizes all global control & interruption commands', () => {
-    expect(detectGlobalControl('stop')).toBe('STOP');
+  it('recognizes all global control & interruption commands including permanent stop vs cancel task', () => {
+    expect(detectGlobalControl('stop listening permanently')).toBe('STOP_PERMANENT');
+    expect(detectGlobalControl('voice off')).toBe('STOP_PERMANENT');
+    expect(detectGlobalControl('turn off voice assistant')).toBe('STOP_PERMANENT');
     expect(detectGlobalControl('pause listening')).toBe('PAUSE');
-    expect(detectGlobalControl('resume')).toBe('RESUME');
+    expect(detectGlobalControl('resume listening')).toBe('RESUME');
+    expect(detectGlobalControl('continue')).toBe('RESUME');
     expect(detectGlobalControl('repeat')).toBe('REPEAT');
     expect(detectGlobalControl('cancel current task')).toBe('CANCEL');
+    expect(detectGlobalControl('clear conversation')).toBe('CLEAR_CONVERSATION');
     expect(detectGlobalControl('go back')).toBe('GO_BACK');
+    expect(detectGlobalControl('pichlay page par jao')).toBe('GO_BACK');
     expect(detectGlobalControl('open dashboard')).toBe('OPEN_DASHBOARD');
-    expect(detectGlobalControl('turn voice off')).toBe('DISABLE_VOICE');
+    expect(detectGlobalControl('dashboard par wapas jao')).toBe('OPEN_DASHBOARD');
     expect(detectGlobalControl('help')).toBe('HELP');
+  });
+
+  it('splits sequential multi-step & mixed-language commands accurately without breaking field lists', () => {
+    const seq1 = splitSequentialCommands(
+      'go to customer page, click Add New Customer, create a new customer named Nasr, enter phone number 03001234567, address Hub, and prepare the form'
+    );
+    expect(seq1.length).toBeGreaterThanOrEqual(4);
+    expect(seq1[0].toLowerCase()).toContain('customer page');
+    expect(seq1[1].toLowerCase()).toContain('add new customer');
+
+    const seq2 = splitSequentialCommands('Customer save kar do and then vendors page open karo');
+    expect(seq2).toEqual(['Customer save kar do', 'vendors page open karo']);
+
+    const seq3 = splitSequentialCommands('Cancel this and go to vendors');
+    expect(seq3).toEqual(['Cancel this', 'go to vendors']);
+
+    const seq4 = splitSequentialCommands('New customer create karo, name Nasr, phone 03001234567, address Hub');
+    expect(seq4.length).toBe(1); // single create+fields step, NOT split mid-fields!
+  });
+
+  it('maps English and Roman Urdu page navigation commands across modules', () => {
+    expect(matchDirectNavigation('Customer page par jao')?.path).toBe('/customers');
+    expect(matchDirectNavigation('Customers kholo')?.path).toBe('/customers');
+    expect(matchDirectNavigation('Vendor wale page par jao')?.path).toBe('/vendors');
+    expect(matchDirectNavigation('Sales page kholo')?.path).toBe('/sales');
+    expect(matchDirectNavigation('Expense wale page par jao')?.path).toBe('/finance/expenses');
+  });
+
+  it('extracts Roman Urdu & English customer and vendor fields properly', () => {
+    const r1 = extractCustomerFields('Is customer ka naam Nasr rakho');
+    expect(r1.name).toBe('Nasr');
+    const r2 = extractVendorFields('Create a new vendor named ABC Traders, phone 03001234567');
+    expect(r2.name).toBe('ABC Traders');
+    expect(r2.phone).toBe('03001234567');
   });
 
   it('requires explicit confirmation and rejects silence or ambiguous okay', () => {

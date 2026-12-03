@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { Plus, Search, BookOpen, AlertTriangle, Pencil } from 'lucide-react';
 import { PageHeader, Button, Input, Table, Tr, Td, Badge, Modal, Toast } from '@/components/ui';
 import { formatPKR, formatQty, toPaisa, toMilliQty } from '@/lib/utils/money';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 interface ItemRow {
   id: number; sku: string; name: string; category_id: number | null; category_name: string | null;
@@ -48,6 +49,14 @@ export default function ItemsPage() {
       if (sp.get('action') === 'add') setAddOpen(true);
       if (sp.get('lowStock') === '1') setLowStock(true);
     }
+  }, []);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'items:open_add') setAddOpen(true);
+      else if (action.type === 'items:filter_low_stock') setLowStock(action.enabled);
+      else if (action.type === 'items:search') setSearch(action.query);
+    });
   }, []);
 
   async function handleAdd() {

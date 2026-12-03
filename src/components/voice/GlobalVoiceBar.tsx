@@ -17,6 +17,8 @@ import {
   XCircle,
   AlertCircle,
   Cpu,
+  Bug,
+  ListChecks,
 } from 'lucide-react';
 import { useVoiceAssistant } from './VoiceAssistantProvider';
 import { Badge, Button } from '@/components/ui';
@@ -24,27 +26,36 @@ import type { GlobalVoiceState } from '@/lib/voice/global-interpreter';
 
 const STATE_META: Record<GlobalVoiceState, { label: string; color: 'gray' | 'blue' | 'green' | 'yellow' | 'red' }> = {
   initializing: { label: 'Initializing', color: 'yellow' },
-  waiting_for_wake_word: { label: 'Ready — waiting for "SYSTEM"', color: 'green' },
-  wake_word_detected: { label: 'Wake word detected', color: 'blue' },
-  listening_for_command: { label: 'Listening for command', color: 'red' },
-  processing_command: { label: 'Processing command', color: 'blue' },
-  navigating: { label: 'Navigating to page', color: 'blue' },
-  filling_form: { label: 'Filling form', color: 'yellow' },
-  waiting_for_confirmation: { label: 'Waiting for confirmation', color: 'yellow' },
-  saving_transaction: { label: 'Saving transaction', color: 'blue' },
+  waiting_for_wake_word: { label: 'Standby — say "SYSTEM"', color: 'green' },
+  wake_word_detected: { label: 'Wake Word Detected', color: 'blue' },
+  active_conversation: { label: 'Active Conversation', color: 'green' },
+  listening_for_command: { label: 'Listening for Command', color: 'red' },
+  capturing_command: { label: 'Capturing Command…', color: 'red' },
+  processing_command: { label: 'Processing Command', color: 'blue' },
+  assistant_speaking: { label: 'Assistant Speaking', color: 'blue' },
+  waiting_for_next_command: { label: 'Listening (Active Session)', color: 'green' },
+  navigating: { label: 'Navigating to Page', color: 'blue' },
+  filling_form: { label: 'Filling Form', color: 'yellow' },
+  waiting_for_confirmation: { label: 'Waiting for Confirmation', color: 'yellow' },
+  saving_transaction: { label: 'Saving Transaction', color: 'blue' },
   printing: { label: 'Printing', color: 'blue' },
   completed: { label: 'Completed', color: 'green' },
-  error: { label: 'Error', color: 'red' },
   paused: { label: 'Paused', color: 'gray' },
+  user_stopped: { label: 'Stopped', color: 'gray' },
+  disconnected: { label: 'Disconnected', color: 'red' },
+  recovering: { label: 'Recovering Mic…', color: 'yellow' },
+  error: { label: 'Error', color: 'red' },
   disabled: { label: 'Voice Off', color: 'gray' },
 };
 
 export function GlobalVoiceBar() {
   const va = useVoiceAssistant();
   const [expanded, setExpanded] = useState(false);
+  const [devDiagOpen, setDevDiagOpen] = useState(false);
   const [manualText, setManualText] = useState('');
 
   const meta = STATE_META[va.state];
+  const canCaptureNext = va.enabled && va.micRunning && !va.isAssistantSpeaking;
 
   async function handleManualSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -114,7 +125,9 @@ export function GlobalVoiceBar() {
               va.micRunning
                 ? va.isSpeakingAudio
                   ? 'bg-red-600 ring-4 ring-red-200 scale-105'
-                  : 'bg-emerald-600'
+                  : va.conversationActive
+                    ? 'bg-indigo-600 ring-2 ring-indigo-200'
+                    : 'bg-emerald-600'
                 : 'bg-slate-500 hover:bg-indigo-600'
             }`}
             title={va.micRunning ? 'Pause Voice Listening' : 'Start / Resume Voice Listening'}
@@ -122,7 +135,6 @@ export function GlobalVoiceBar() {
             {va.micRunning ? <Mic size={16} /> : <MicOff size={16} />}
           </button>
 
-          {/* True RMS Audio Level Bar */}
           <div className="w-12 h-2 rounded-full bg-slate-200 overflow-hidden" title="Live Microphone Audio Level">
             <div
               className={`h-full transition-all duration-75 ${va.isSpeakingAudio ? 'bg-red-500' : 'bg-emerald-500'}`}
@@ -155,7 +167,7 @@ export function GlobalVoiceBar() {
             type="text"
             value={manualText}
             onChange={(e) => setManualText(e.target.value)}
-            placeholder='Type command (e.g. "System, open customers")'
+            placeholder='Type command (e.g. "Open customers")'
             className="w-60 px-2.5 py-1.5 rounded-lg border text-xs bg-slate-50 focus:bg-white"
             style={{ borderColor: 'var(--border)', outline: 'none' }}
           />
@@ -187,7 +199,7 @@ export function GlobalVoiceBar() {
           )}
 
           {va.enabled && (
-            <button onClick={va.disableVoice} className="px-2 py-1 rounded-lg hover:bg-red-50 text-red-600 text-xs" title="Disable Voice">
+            <button onClick={va.disableVoice} className="px-2 py-1 rounded-lg hover:bg-red-50 text-red-600 text-xs" title="Turn Voice Off">
               Off
             </button>
           )}
@@ -217,67 +229,125 @@ export function GlobalVoiceBar() {
 
       {/* Expanded Global Voice Console */}
       {expanded && (
-        <div className="px-4 py-3 border-t bg-slate-50 grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs" style={{ borderColor: 'var(--border)' }}>
-          <div className="space-y-1.5">
-            <div className="font-bold text-slate-700 flex items-center gap-1.5">
-              <Cpu size={14} /> Offline Voice Pipeline Status
-            </div>
-            <div>
-              <strong>Local STT Engine:</strong>{' '}
-              {va.engineStatus?.available
-                ? `whisper.cpp (${va.engineStatus.modelName}, ${va.engineStatus.modelSizeMB} MB)`
-                : 'Model not installed yet — text fallback active'}
-            </div>
-            <div>
-              <strong>Current Page:</strong> <code>{va.currentPage}</code>
-            </div>
-            <div>
-              <strong>Current Action:</strong> {va.currentAction}
-            </div>
-            <div>
-              <strong>Interpreted Command:</strong> {va.interpretedCommand || '—'}
-            </div>
-            {va.missingInfo && (
-              <div className="text-amber-700">
-                <strong>Missing Info:</strong> {va.missingInfo}
+        <div className="px-4 py-3 border-t bg-slate-50 space-y-3 text-xs" style={{ borderColor: 'var(--border)' }}>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <div className="font-bold text-slate-700 flex items-center justify-between">
+                <span className="flex items-center gap-1.5"><Cpu size={14} /> Conversation &amp; Engine Context</span>
+                <button
+                  onClick={() => setDevDiagOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[11px]"
+                >
+                  <Bug size={11} /> {devDiagOpen ? 'Hide Diagnostics' : 'Dev Diagnostics'}
+                </button>
               </div>
-            )}
-            <div className="flex items-center gap-2 pt-1">
-              <span>Language:</span>
-              <select
-                value={va.language}
-                onChange={(e) => va.setLanguage(e.target.value as 'en' | 'ur' | 'auto')}
-                className="px-2 py-1 rounded border bg-white text-xs"
-              >
-                <option value="en">English / Roman Urdu (Offline Whisper)</option>
-                <option value="ur">Urdu (Offline Whisper)</option>
-                <option value="auto">Auto-Detect (Offline Whisper)</option>
-              </select>
+              <div>
+                <strong>Session:</strong> {va.conversationActive ? 'Continuous Active Conversation' : 'Standby ("SYSTEM")'}
+              </div>
+              <div>
+                <strong>Page / Form:</strong> <code>{va.currentPage}</code> {va.currentForm ? `(${va.currentForm})` : ''}
+              </div>
+              <div>
+                <strong>Task / Action:</strong> {va.currentTask} — {va.currentAction}
+              </div>
+              {va.missingInfo && (
+                <div className="text-amber-700">
+                  <strong>Missing:</strong> {va.missingInfo}
+                </div>
+              )}
+              <div className="flex items-center gap-2 pt-1">
+                <span>Lang:</span>
+                <select
+                  value={va.language}
+                  onChange={(e) => va.setLanguage(e.target.value as 'en' | 'ur' | 'auto')}
+                  className="px-2 py-1 rounded border bg-white text-xs"
+                >
+                  <option value="en">English / Roman Urdu (Whisper)</option>
+                  <option value="ur">Urdu (Whisper)</option>
+                  <option value="auto">Auto-Detect (Whisper)</option>
+                </select>
+                <button onClick={va.clearConversation} className="px-2 py-1 rounded border bg-white hover:bg-slate-100 text-[11px]">
+                  Clear History
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-700">Conversation Log</span>
+                {va.actionQueue.length > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-indigo-700">
+                    <ListChecks size={12} /> {va.actionQueue.filter((a) => a.status === 'completed').length}/{va.actionQueue.length} steps
+                  </span>
+                )}
+              </div>
+              {va.actionQueue.length > 1 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {va.actionQueue.map((q) => (
+                    <span
+                      key={q.id}
+                      className={`px-2 py-0.5 rounded border text-[11px] ${
+                        q.status === 'completed'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : q.status === 'running'
+                            ? 'bg-blue-50 border-blue-200 text-blue-800'
+                            : q.status === 'waiting_for_user'
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-white border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {q.rawClause} ({q.status})
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="bg-white border rounded-lg p-2.5 h-28 overflow-y-auto space-y-1" style={{ borderColor: 'var(--border)' }}>
+                {va.history.length === 0 ? (
+                  <div className="text-slate-400">
+                    Say &ldquo;SYSTEM&rdquo; once to start a continuous conversation across all ERP pages.
+                  </div>
+                ) : (
+                  va.history.map((h) => (
+                    <div key={h.id} className="flex justify-between gap-2">
+                      <span>
+                        <strong className={h.role === 'user' ? 'text-indigo-700' : 'text-emerald-700'}>
+                          {h.role === 'user' ? 'You:' : 'System:'}
+                        </strong>{' '}
+                        {h.text}
+                      </span>
+                      <span className="text-[10px] text-slate-400 flex-shrink-0">{h.time}</span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="lg:col-span-2 space-y-1.5">
-            <div className="font-bold text-slate-700">Conversation &amp; Action Log</div>
-            <div className="bg-white border rounded-lg p-2.5 h-32 overflow-y-auto space-y-1" style={{ borderColor: 'var(--border)' }}>
-              {va.history.length === 0 ? (
-                <div className="text-slate-400">
-                  Say &ldquo;SYSTEM&rdquo; followed by any command — e.g. &ldquo;System, create a new customer&rdquo;, &ldquo;System, make a sale&rdquo;, or &ldquo;System, add diesel expense of 3000 in cash&rdquo;.
-                </div>
-              ) : (
-                va.history.map((h) => (
-                  <div key={h.id} className="flex justify-between gap-2">
-                    <span>
-                      <strong className={h.role === 'user' ? 'text-indigo-700' : 'text-emerald-700'}>
-                        {h.role === 'user' ? 'You:' : 'System:'}
-                      </strong>{' '}
-                      {h.text}
-                    </span>
-                    <span className="text-[10px] text-slate-400 flex-shrink-0">{h.time}</span>
-                  </div>
-                ))
-              )}
+          {/* Developer Diagnostics Panel */}
+          {devDiagOpen && (
+            <div className="bg-slate-900 text-slate-100 rounded-xl p-3 font-mono text-[11px] grid grid-cols-1 md:grid-cols-3 gap-1.5">
+              <div>Active Session Status: {va.state} ({va.conversationActive ? 'continuous' : 'standby'})</div>
+              <div>Microphone Status: {va.micRunning ? (va.isSpeakingAudio ? 'Capturing Speech' : 'Listening') : 'Stopped'}</div>
+              <div>Speech Engine: {va.engineStatus?.available ? 'whisper.cpp (local)' : 'unavailable'}</div>
+              <div>Service Status: {va.engineStatus?.serverRunning ? 'whisper-server running' : 'on-demand CLI'}</div>
+              <div>Language / Model: {va.language} / {va.engineStatus?.modelName || 'none'}</div>
+              <div>Recognition Restart Count: {va.restartCount}</div>
+              <div>Current Page: {va.currentPage}</div>
+              <div>Current Form: {va.currentForm || 'none'}</div>
+              <div>Current Task: {va.currentTask}</div>
+              <div>Current Action: {va.currentAction}</div>
+              <div>Assistant Speaking: {va.isAssistantSpeaking ? 'Yes' : 'No'}</div>
+              <div>Can Capture Next Command: {canCaptureNext ? 'Yes' : 'No'}</div>
+              <div className="md:col-span-3">Latest Recognized Transcript: {va.transcript || '—'}</div>
+              <div className="md:col-span-3">Final Transcript: {va.finalTranscript || '—'}</div>
+              <div className="md:col-span-2">Current Interpreted Intent: {va.interpretedCommand || '—'}</div>
+              <div>Last Successful Op: {va.lastSuccessOp || '—'}</div>
+              <div className="md:col-span-3 text-red-300">
+                Last Error: {va.errorMessage || 'None'}
+                {va.errorLog.length > 0 ? ` | Recent: ${va.errorLog.slice(-2).map((e) => `[${e.time}] ${e.message}`).join('; ')}` : ''}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </div>

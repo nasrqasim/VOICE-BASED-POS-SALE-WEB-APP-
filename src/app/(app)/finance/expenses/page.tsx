@@ -4,6 +4,7 @@ import { CheckCircle2, Printer } from 'lucide-react';
 import { PageHeader, Button, Input, Table, Tr, Td, Badge, Toast } from '@/components/ui';
 import { formatPKR, toPaisa, todayISO } from '@/lib/utils/money';
 import { openA4TablePrintWindow } from '@/components/print/A4PrintUtils';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export default function ExpensesPage() {
   const [rows, setRows] = useState<Array<{ id: number; expense_no: string; expense_date: string; category_name: string; amount_paisa: number; payment_method: string; description: string }>>([]);
@@ -39,6 +40,29 @@ export default function ExpensesPage() {
     window.addEventListener('erp-voice-refresh', onRefresh);
     return () => window.removeEventListener('erp-voice-refresh', onRefresh);
   }, [load]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'expenses:fill_form') {
+        if (action.fields.categoryId !== undefined) setCategoryId(action.fields.categoryId);
+        if (action.fields.amountPkr !== undefined) setAmountPkr(action.fields.amountPkr);
+        if (action.fields.method !== undefined) {
+          setMethod(action.fields.method);
+          setAccountId(
+            action.fields.method === 'cash' ? (cashAccounts[0]?.id ?? 1) : (bankAccounts[0]?.id ?? '')
+          );
+        }
+        if (action.fields.description !== undefined) setDesc(action.fields.description);
+      } else if (action.type === 'expenses:print_report') {
+        openA4TablePrintWindow({
+          companyName: 'Business ERP',
+          title: 'Expense Report',
+          headers: ['Expense #', 'Date', 'Category', 'Method', 'Amount', 'Description'],
+          rows: rows.map((r) => [r.expense_no, r.expense_date, r.category_name, r.payment_method.toUpperCase(), formatPKR(r.amount_paisa), r.description]),
+        });
+      }
+    });
+  }, [bankAccounts, cashAccounts, rows]);
 
   async function handleAdd() {
     if (!categoryId || !accountId || amountPkr <= 0) {

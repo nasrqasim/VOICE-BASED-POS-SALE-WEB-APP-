@@ -6,6 +6,7 @@ import {
   Modal, ConfirmDialog, Toast, Pagination, BalanceCell
 } from '@/components/ui';
 import { formatPKR, toPaisa, fromPaisa, normalizePKPhone } from '@/lib/utils/money';
+import { reportActiveFormState, subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 interface Vendor {
   id: number; code: string; name: string; phone: string; address: string;
@@ -48,6 +49,50 @@ export default function VendorsPage() {
   }, [debouncedSearch, page]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    const onRefresh = () => load();
+    window.addEventListener('erp-voice-refresh', onRefresh);
+    return () => window.removeEventListener('erp-voice-refresh', onRefresh);
+  }, [load]);
+
+  useEffect(() => {
+    const isDirty = Boolean(
+      addOpen && (form.name.trim() || form.phone.trim() || form.address.trim() || form.openingBalancePaisa > 0)
+    );
+    reportActiveFormState({ page: '/vendors', formName: addOpen ? 'Add Vendor' : null, isOpen: addOpen, isDirty });
+  }, [addOpen, form]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'vendors:open_add') {
+        if (action.reset) {
+          setForm({ name: '', phone: '', cnic: '', address: '', openingBalancePaisa: 0, openingBalanceType: 'payable', notes: '' });
+        }
+        setAddOpen(true);
+      } else if (action.type === 'vendors:fill_form') {
+        setAddOpen(true);
+        setForm((prev) => ({
+          ...prev,
+          name: action.fields.name !== undefined ? action.fields.name : prev.name,
+          phone: action.fields.phone !== undefined ? action.fields.phone : prev.phone,
+          address: action.fields.address !== undefined ? action.fields.address : prev.address,
+          openingBalancePaisa:
+            action.fields.openingBalancePkr !== undefined ? action.fields.openingBalancePkr : prev.openingBalancePaisa,
+          openingBalanceType:
+            action.fields.openingBalanceType !== undefined ? action.fields.openingBalanceType : prev.openingBalanceType,
+        }));
+      } else if (action.type === 'vendors:cancel_form') {
+        setAddOpen(false);
+        setForm({ name: '', phone: '', cnic: '', address: '', openingBalancePaisa: 0, openingBalanceType: 'payable', notes: '' });
+      } else if (action.type === 'vendors:search') {
+        setSearch(action.query);
+        setPage(1);
+      } else if (action.type === 'vendors:save_form') {
+        if (form.name.trim()) handleAdd();
+      }
+    });
+  });
 
   useEffect(() => {
     if (typeof window !== 'undefined') {

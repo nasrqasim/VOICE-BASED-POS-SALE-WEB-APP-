@@ -9,27 +9,36 @@ import {
   type ExpenseWorkflowDraft,
   type GlobalVoiceState,
   type PurchaseWorkflowDraft,
+  type QueuedAction,
   type ReceiptDraft,
   type SaleWorkflowDraft,
   type StockAdjustDraft,
   type TransferWorkflowDraft,
+  type VendorCreateDraft,
   type ItemWorkflowDraft,
   detectGlobalControl,
   detectWakeWord,
   extractCustomerFields,
   extractExpenseFields,
+  extractVendorFields,
   findMatchesForQuery,
   isExplicitConfirmation,
   isExplicitRejection,
   matchDirectNavigation,
   normalizeSpokenText,
+  splitSequentialCommands,
 } from '@/lib/voice/global-interpreter';
 import { parseVoiceCommand } from '@/lib/voice/parser';
 import { SpeechSynthesisService } from '@/lib/voice/recognition';
-import type { EntityMatchOption, VoiceEntityCandidate } from '@/lib/voice/types';
+import {
+  type ActiveFormSnapshot,
+  dispatchVoiceUIAction,
+  subscribeActiveFormState,
+} from '@/lib/voice/ui-bridge';
+import type { VoiceEntityCandidate } from '@/lib/voice/types';
 import { formatPKR, toMilliQty, toPaisa, todayISO } from '@/lib/utils/money';
 
-const PREF_STORAGE_KEY = 'erp_global_voice_pref_v1';
+const PREF_STORAGE_KEY = 'erp_global_voice_pref_v2';
 
 interface VoicePrefs {
   enabled: boolean;
@@ -53,22 +62,36 @@ export interface AssistantLogEntry {
   time: string;
 }
 
+export interface ErrorLogEntry {
+  time: string;
+  message: string;
+}
+
 export interface VoiceAssistantContextValue {
   enabled: boolean;
   ttsEnabled: boolean;
   language: 'en' | 'ur' | 'auto';
+  conversationActive: boolean;
   state: GlobalVoiceState;
   micRunning: boolean;
   micLevel: number;
   isSpeakingAudio: boolean;
+  isAssistantSpeaking: boolean;
   transcript: string;
+  finalTranscript: string;
   interpretedCommand: string;
   currentPage: string;
+  currentForm: string | null;
+  currentTask: string;
   currentAction: string;
   missingInfo: string;
   assistantReply: string;
   errorMessage: string | null;
+  errorLog: ErrorLogEntry[];
+  restartCount: number;
+  lastSuccessOp: string | null;
   activeWorkflow: ActiveWorkflowKind;
+  actionQueue: QueuedAction[];
   clarifyOptions: Array<{ label: string; onPick: () => void }>;
   pendingPreview: { title: string; lines: Array<{ label: string; value: string }> } | null;
   engineStatus: { available: boolean; modelName: string | null; modelSizeMB: number | null; serverRunning: boolean; cpuModel?: string } | null;
@@ -79,6 +102,7 @@ export interface VoiceAssistantContextValue {
   resumeListening: () => Promise<void>;
   repeatLastResponse: () => void;
   clearTranscript: () => void;
+  clearConversation: () => void;
   setLanguage: (lang: 'en' | 'ur' | 'auto') => void;
   setTtsEnabled: (on: boolean) => void;
   submitCommand: (text: string, bypassWakeWord?: boolean) => Promise<void>;
@@ -94,32 +118,51 @@ export function useVoiceAssistant() {
   return ctx;
 }
 
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export function VoiceAssistantProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
 
   const [prefs, setPrefs] = useState<VoicePrefs>({ enabled: true, ttsEnabled: true, language: 'en' });
+  const [conversationActive, setConversationActive] = useState(false);
   const [state, setState] = useState<GlobalVoiceState>('initializing');
   const [micRunning, setMicRunning] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [isSpeakingAudio, setIsSpeakingAudio] = useState(false);
+  const [isAssistantSpeaking, setIsAssistantSpeaking] = useState(false);
 
   const [transcript, setTranscript] = useState('');
+  const [finalTranscript, setFinalTranscript] = useState('');
   const [interpretedCommand, setInterpretedCommand] = useState('');
+  const [currentForm, setCurrentForm] = useState<string | null>(null);
+  const [currentTask, setCurrentTask] = useState<string>('Standby');
   const [currentAction, setCurrentAction] = useState('Initializing local voice engine…');
   const [missingInfo, setMissingInfo] = useState('');
   const [assistantReply, setAssistantReply] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorLog, setErrorLog] = useState<ErrorLogEntry[]>([]);
+  const [restartCount, setRestartCount] = useState(0);
+  const [lastSuccessOp, setLastSuccessOp] = useState<string | null>(null);
   const [history, setHistory] = useState<AssistantLogEntry[]>([]);
   const [engineStatus, setEngineStatus] = useState<VoiceAssistantContextValue['engineStatus']>(null);
 
   const [activeWorkflow, setActiveWorkflow] = useState<ActiveWorkflowKind>('none');
+  const [actionQueue, setActionQueue] = useState<QueuedAction[]>([]);
   const [pendingPreview, setPendingPreview] = useState<VoiceAssistantContextValue['pendingPreview']>(null);
   const [clarifyOptions, setClarifyOptions] = useState<Array<{ label: string; onPick: () => void }>>([]);
 
-  // Workflow draft refs so async speech callbacks always read latest state
+  // Stable refs
   const stateRef = useRef<GlobalVoiceState>(state);
+  const conversationActiveRef = useRef(false);
   const workflowRef = useRef<ActiveWorkflowKind>('none');
+  const activeFormRef = useRef<ActiveFormSnapshot>({ page: '/', formName: null, isOpen: false, isDirty: false });
+  const pendingAfterDiscardRef = useRef<string[]>([]);
+
   const catalogRef = useRef<RefCatalog>({
     customers: [],
     vendors: [],
@@ -129,7 +172,7 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     bankAccounts: [],
   });
   const customerDraftRef = useRef<CustomerCreateDraft | null>(null);
-  const customerEditTargetRef = useRef<{ id: number; name: string; oldPhone: string; oldAddress: string } | null>(null);
+  const vendorDraftRef = useRef<VendorCreateDraft | null>(null);
   const receiptDraftRef = useRef<ReceiptDraft | null>(null);
   const saleDraftRef = useRef<SaleWorkflowDraft | null>(null);
   const purchaseDraftRef = useRef<PurchaseWorkflowDraft | null>(null);
@@ -137,12 +180,15 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
   const transferDraftRef = useRef<TransferWorkflowDraft | null>(null);
   const itemDraftRef = useRef<ItemWorkflowDraft | null>(null);
   const stockDraftRef = useRef<StockAdjustDraft | null>(null);
+
   const lastReplyRef = useRef<string>('');
   const committedKeysRef = useRef<Set<string>>(new Set());
   const inFlightSaveRef = useRef(false);
   const prefsRef = useRef<VoicePrefs>(prefs);
   const recorderRef = useRef<OfflineAudioVadRecorder | null>(null);
-  const wakeActiveUntilRef = useRef<number>(0);
+  const ttsWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const utteranceChainRef = useRef<Promise<void>>(Promise.resolve());
+  const recoveryAttemptsRef = useRef(0);
 
   useEffect(() => {
     stateRef.current = state;
@@ -153,14 +199,45 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
   useEffect(() => {
     prefsRef.current = prefs;
   }, [prefs]);
+  useEffect(() => {
+    return subscribeActiveFormState((snap) => {
+      activeFormRef.current = snap;
+      setCurrentForm(snap.isOpen ? snap.formName : null);
+    });
+  }, []);
+
+  const recordError = useCallback((msg: string) => {
+    setErrorMessage(msg);
+    setErrorLog((prev) => [...prev.slice(-19), { time: new Date().toLocaleTimeString(), message: msg }]);
+  }, []);
 
   const appendHistory = useCallback((role: 'user' | 'assistant', text: string) => {
     if (!text.trim()) return;
     setHistory((prev) => [
-      ...prev.slice(-29),
+      ...prev.slice(-39),
       { id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role, text, time: new Date().toLocaleTimeString() },
     ]);
   }, []);
+
+  const idleReadyState = useCallback((): GlobalVoiceState => {
+    return conversationActiveRef.current ? 'waiting_for_next_command' : 'waiting_for_wake_word';
+  }, []);
+
+  const releaseTtsMute = useCallback(() => {
+    if (ttsWatchdogRef.current) {
+      clearTimeout(ttsWatchdogRef.current);
+      ttsWatchdogRef.current = null;
+    }
+    setIsAssistantSpeaking(false);
+    recorderRef.current?.setMutedForTTS(false);
+    if (
+      stateRef.current === 'assistant_speaking' ||
+      stateRef.current === 'completed' ||
+      stateRef.current === 'processing_command'
+    ) {
+      setState(idleReadyState());
+    }
+  }, [idleReadyState]);
 
   const speak = useCallback(
     (text: string) => {
@@ -170,19 +247,30 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       appendHistory('assistant', text);
 
       if (!prefsRef.current.ttsEnabled) return;
+
+      setIsAssistantSpeaking(true);
       recorderRef.current?.setMutedForTTS(true);
+
+      // Guaranteed safety watchdog so Chrome dropping onend NEVER leaves mic muted forever
+      if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
+      const safeMs = Math.min(12000, Math.max(2200, text.length * 85 + 1200));
+      ttsWatchdogRef.current = setTimeout(() => {
+        releaseTtsMute();
+      }, safeMs);
 
       if (SpeechSynthesisService.isSupported()) {
         SpeechSynthesisService.speak(text, {
           lang: prefsRef.current.language === 'ur' ? 'ur-PK' : 'en-US',
           rate: 1.0,
-          onStart: () => recorderRef.current?.setMutedForTTS(true),
+          onStart: () => {
+            setIsAssistantSpeaking(true);
+            recorderRef.current?.setMutedForTTS(true);
+          },
           onEnd: () => {
-            setTimeout(() => recorderRef.current?.setMutedForTTS(false), 300);
+            setTimeout(releaseTtsMute, 250);
           },
         });
       } else {
-        // Fallback to local Windows SAPI WAV synthesis
         fetch('/api/voice/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -191,25 +279,25 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
           .then((r) => (r.ok ? r.blob() : null))
           .then((blob) => {
             if (!blob) {
-              recorderRef.current?.setMutedForTTS(false);
+              releaseTtsMute();
               return;
             }
             const url = URL.createObjectURL(blob);
             const audio = new Audio(url);
             audio.onended = () => {
               URL.revokeObjectURL(url);
-              setTimeout(() => recorderRef.current?.setMutedForTTS(false), 300);
+              setTimeout(releaseTtsMute, 250);
             };
             audio.onerror = () => {
               URL.revokeObjectURL(url);
-              recorderRef.current?.setMutedForTTS(false);
+              releaseTtsMute();
             };
-            audio.play().catch(() => recorderRef.current?.setMutedForTTS(false));
+            audio.play().catch(releaseTtsMute);
           })
-          .catch(() => recorderRef.current?.setMutedForTTS(false));
+          .catch(releaseTtsMute);
       }
     },
-    [appendHistory]
+    [appendHistory, releaseTtsMute]
   );
 
   const loadCatalog = useCallback(async () => {
@@ -238,31 +326,50 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         bankAccounts: acc.bankAccounts || [],
       };
     } catch {
-      // Ignore if unauthenticated or transient
+      // Ignore when unauthenticated
     }
   }, []);
 
-  const resetWorkflow = useCallback((nextState: GlobalVoiceState = 'waiting_for_wake_word') => {
-    customerDraftRef.current = null;
-    customerEditTargetRef.current = null;
-    receiptDraftRef.current = null;
-    saleDraftRef.current = null;
-    purchaseDraftRef.current = null;
-    expenseDraftRef.current = null;
-    transferDraftRef.current = null;
-    itemDraftRef.current = null;
-    stockDraftRef.current = null;
-    setActiveWorkflow('none');
-    setPendingPreview(null);
-    setClarifyOptions([]);
-    setMissingInfo('');
-    setState(nextState);
-  }, []);
+  const resetWorkflow = useCallback(
+    (nextState?: GlobalVoiceState) => {
+      customerDraftRef.current = null;
+      vendorDraftRef.current = null;
+      receiptDraftRef.current = null;
+      saleDraftRef.current = null;
+      purchaseDraftRef.current = null;
+      expenseDraftRef.current = null;
+      transferDraftRef.current = null;
+      itemDraftRef.current = null;
+      stockDraftRef.current = null;
+      pendingAfterDiscardRef.current = [];
+      setActiveWorkflow('none');
+      setPendingPreview(null);
+      setClarifyOptions([]);
+      setMissingInfo('');
+      setCurrentTask(conversationActiveRef.current ? 'Continuous Conversation' : 'Standby');
+      setState(nextState ?? idleReadyState());
+    },
+    [idleReadyState]
+  );
+
+  const navigateAndWait = useCallback(
+    async (targetPath: string, label: string) => {
+      const baseTarget = targetPath.split('?')[0];
+      if (pathnameRef.current === baseTarget && !targetPath.includes('?')) {
+        return;
+      }
+      setState('navigating');
+      setCurrentAction(`Opening ${label}`);
+      router.push(targetPath);
+      await delay(320);
+    },
+    [router]
+  );
 
   const commitActiveWorkflow = useCallback(async () => {
-    if (inFlightSaveRef.current) return;
+    if (inFlightSaveRef.current) return false;
     const wf = workflowRef.current;
-    if (wf === 'none') return;
+    if (wf === 'none') return false;
 
     inFlightSaveRef.current = true;
     setState('saving_transaction');
@@ -284,13 +391,39 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to save customer');
-        setState('completed');
-        setCurrentAction(`Customer "${d.name}" saved`);
-        speak(`Customer ${d.name} has been saved.`);
-        await loadCatalog();
+        dispatchVoiceUIAction({ type: 'customers:cancel_form' });
         window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        setLastSuccessOp(`Customer "${d.name}" saved`);
+        setCurrentAction(`Customer "${d.name}" saved`);
+        speak(`Customer ${d.name} saved successfully.`);
+        await loadCatalog();
+        resetWorkflow(idleReadyState());
+        return true;
+      }
+
+      if (wf === 'vendor_create' && vendorDraftRef.current) {
+        const d = vendorDraftRef.current;
+        const res = await fetch('/api/vendors', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: d.name,
+            phone: d.phone,
+            address: d.address,
+            openingBalancePaisa: toPaisa(d.openingBalancePkr),
+            openingBalanceType: d.openingBalanceType || 'payable',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to save vendor');
+        dispatchVoiceUIAction({ type: 'vendors:cancel_form' });
+        window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
+        setLastSuccessOp(`Vendor "${d.name}" saved`);
+        setCurrentAction(`Vendor "${d.name}" saved`);
+        speak(`Vendor ${d.name} saved successfully.`);
+        await loadCatalog();
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'customer_receipt' && receiptDraftRef.current) {
@@ -310,21 +443,21 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to save receipt');
-        setState('completed');
+        setLastSuccessOp(`Receipt ${data.txNo} saved`);
         setCurrentAction(`Receipt ${data.txNo} saved`);
-        speak(`Receipt of ${d.amountPkr} rupees from ${d.customerName} has been saved.`);
+        speak(`Receipt of ${d.amountPkr} rupees from ${d.customerName} saved successfully.`);
         await loadCatalog();
         window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'sale' && saleDraftRef.current) {
         const d = saleDraftRef.current;
         if (committedKeysRef.current.has(d.draftId)) {
           speak('This sale was already saved.');
-          resetWorkflow('waiting_for_wake_word');
-          return;
+          resetWorkflow(idleReadyState());
+          return true;
         }
         const payments: Array<{ method: 'cash' | 'bank'; accountId: number; amountPaisa: number }> = [];
         if (d.cashPaidPkr > 0) {
@@ -355,21 +488,21 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to save sale');
         committedKeysRef.current.add(d.draftId);
-        setState('completed');
+        setLastSuccessOp(`Sale ${data.sale.invoice_no} saved`);
         setCurrentAction(`Sale ${data.sale.invoice_no} saved`);
-        speak(`Sale ${data.sale.invoice_no} has been saved. Opening invoice for printing.`);
+        speak(`Sale ${data.sale.invoice_no} saved successfully.`);
         await loadCatalog();
         router.push(`/sales/${data.sale.id}`);
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'purchase' && purchaseDraftRef.current) {
         const d = purchaseDraftRef.current;
         if (committedKeysRef.current.has(d.draftId)) {
           speak('This purchase was already saved.');
-          resetWorkflow('waiting_for_wake_word');
-          return;
+          resetWorkflow(idleReadyState());
+          return true;
         }
         const payments: Array<{ method: 'cash' | 'bank'; accountId: number; amountPaisa: number }> = [];
         if (d.cashPaidPkr > 0) {
@@ -397,13 +530,13 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to save purchase');
         committedKeysRef.current.add(d.draftId);
-        setState('completed');
+        setLastSuccessOp(`Purchase ${data.purchase.purchase_no} saved`);
         setCurrentAction(`Purchase ${data.purchase.purchase_no} saved`);
-        speak(`Purchase ${data.purchase.purchase_no} saved.`);
+        speak(`Purchase ${data.purchase.purchase_no} saved successfully.`);
         await loadCatalog();
         router.push(`/purchases/${data.purchase.id}`);
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'expense' && expenseDraftRef.current) {
@@ -422,12 +555,12 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to save expense');
-        setState('completed');
+        setLastSuccessOp(`Expense ${data.expenseNo} saved`);
         setCurrentAction(`Expense ${data.expenseNo} saved`);
-        speak(`Expense of ${d.amountPkr} rupees has been recorded.`);
+        speak(`Expense of ${d.amountPkr} rupees saved.`);
         window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'transfer' && transferDraftRef.current) {
@@ -447,12 +580,12 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to transfer');
-        setState('completed');
+        setLastSuccessOp(`Transfer ${data.transferNo} completed`);
         setCurrentAction(`Transfer ${data.transferNo} completed`);
         speak(`Transfer of ${d.amountPkr} rupees completed.`);
         window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'item_create' && itemDraftRef.current) {
@@ -470,13 +603,13 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to create item');
-        setState('completed');
+        setLastSuccessOp(`Item "${d.name}" created`);
         setCurrentAction(`Item "${d.name}" created`);
-        speak(`Product ${d.name} has been added.`);
+        speak(`Product ${d.name} added.`);
         await loadCatalog();
         window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
-        resetWorkflow('waiting_for_wake_word');
-        return;
+        resetWorkflow(idleReadyState());
+        return true;
       }
 
       if (wf === 'stock_adjust' && stockDraftRef.current) {
@@ -493,39 +626,56 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to adjust stock');
-        setState('completed');
+        setLastSuccessOp(`Stock adjusted for ${d.itemName}`);
         setCurrentAction(`Stock adjusted for ${d.itemName}`);
         speak(`Stock adjusted for ${d.itemName}.`);
         await loadCatalog();
         window.dispatchEvent(new CustomEvent('erp-voice-refresh'));
-        resetWorkflow('waiting_for_wake_word');
+        resetWorkflow(idleReadyState());
+        return true;
       }
+      return false;
     } catch (err: unknown) {
       const msg = (err as Error).message || 'Database save failed';
-      setState('error');
-      setErrorMessage(msg);
-      setCurrentAction('Operation failed');
+      recordError(msg);
+      setState(idleReadyState());
+      setCurrentAction('Save failed');
       speak(`Failed to save: ${msg}`);
+      return false;
     } finally {
       inFlightSaveRef.current = false;
     }
-  }, [loadCatalog, resetWorkflow, router, speak]);
+  }, [idleReadyState, loadCatalog, recordError, resetWorkflow, router, speak]);
 
-  const updateCustomerDraftPrompt = useCallback(
-    (d: CustomerCreateDraft) => {
+  const syncCustomerDraftAndPrompt = useCallback(
+    (d: CustomerCreateDraft, speakMissing = true) => {
       customerDraftRef.current = d;
       setActiveWorkflow('customer_create');
+      setCurrentTask('Create Customer');
+
+      // Always reflect live fields inside the real Customers modal
+      dispatchVoiceUIAction({
+        type: 'customers:fill_form',
+        fields: {
+          name: d.name,
+          phone: d.phone,
+          address: d.address,
+          openingBalancePkr: d.openingBalancePkr,
+          openingBalanceType: d.openingBalanceType ?? 'due',
+        },
+      });
+
       setPendingPreview({
-        title: 'Customer Profile Preview',
+        title: 'Customer Form Preview',
         lines: [
           { label: 'Name', value: d.name || '(Missing)' },
-          { label: 'Phone', value: d.phone || '(Optional)' },
-          { label: 'Address', value: d.address || '(Optional)' },
+          { label: 'Phone', value: d.phone || '(Not set)' },
+          { label: 'Address', value: d.address || '(Not set)' },
           {
             label: 'Opening Balance',
             value:
               d.openingBalancePkr > 0
-                ? `${formatPKR(toPaisa(d.openingBalancePkr))} (${d.openingBalanceType ? d.openingBalanceType.toUpperCase() : 'SPECIFY DUE OR ADVANCE'})`
+                ? `${formatPKR(toPaisa(d.openingBalancePkr))} (${d.openingBalanceType ? d.openingBalanceType.toUpperCase() : 'SPECIFY DEBIT/CREDIT'})`
                 : 'PKR 0',
           },
         ],
@@ -534,20 +684,80 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       if (!d.name) {
         setState('filling_form');
         setMissingInfo('Customer name');
-        speak('What is the customer name?');
+        if (speakMissing) speak('What is the customer name?');
         return;
       }
       if (d.openingBalancePkr > 0 && !d.openingBalanceType) {
         setState('filling_form');
-        setMissingInfo('Opening balance direction (debit/due or credit/advance)');
-        speak('Is this opening balance an amount the customer owes us, or an advance or credit belonging to the customer?');
+        setMissingInfo('Opening balance direction (debit or credit)');
+        if (speakMissing) speak('Is this opening balance an amount the customer owes us, or an advance or credit belonging to the customer?');
+        return;
+      }
+
+      if (!d.phone && speakMissing) {
+        setState('filling_form');
+        setMissingInfo('Phone number (optional)');
+        speak(`Customer name entered: ${d.name}. What is the phone number?`);
+        return;
+      }
+      if (!d.address && speakMissing) {
+        setState('filling_form');
+        setMissingInfo('Address (optional)');
+        speak('Phone number entered. What is the address?');
+        return;
+      }
+
+      setMissingInfo('');
+      if (d.openingBalancePkr > 0) {
+        setState('waiting_for_confirmation');
+        if (speakMissing) {
+          speak(
+            `Customer ${d.name}, opening balance ${d.openingBalancePkr} rupees ${d.openingBalanceType}. Shall I save this customer?`
+          );
+        }
+      } else {
+        setState('waiting_for_confirmation');
+        if (speakMissing) speak('Customer information is ready. Say save customer to save.');
+      }
+    },
+    [speak]
+  );
+
+  const syncVendorDraftAndPrompt = useCallback(
+    (d: VendorCreateDraft, speakMissing = true) => {
+      vendorDraftRef.current = d;
+      setActiveWorkflow('vendor_create');
+      setCurrentTask('Create Vendor');
+
+      dispatchVoiceUIAction({
+        type: 'vendors:fill_form',
+        fields: {
+          name: d.name,
+          phone: d.phone,
+          address: d.address,
+          openingBalancePkr: d.openingBalancePkr,
+          openingBalanceType: d.openingBalanceType ?? 'payable',
+        },
+      });
+
+      setPendingPreview({
+        title: 'Vendor Form Preview',
+        lines: [
+          { label: 'Name', value: d.name || '(Missing)' },
+          { label: 'Phone', value: d.phone || '(Not set)' },
+          { label: 'Address', value: d.address || '(Not set)' },
+        ],
+      });
+
+      if (!d.name) {
+        setState('filling_form');
+        setMissingInfo('Vendor name');
+        if (speakMissing) speak('New vendor form is open. What is the vendor name?');
         return;
       }
       setMissingInfo('');
       setState('waiting_for_confirmation');
-      speak(
-        `Customer ${d.name}${d.phone ? `, phone ${d.phone}` : ''}, opening balance ${d.openingBalancePkr} rupees ${d.openingBalanceType || ''}. Shall I save this customer?`
-      );
+      if (speakMissing) speak(`Vendor ${d.name} is ready. Say save vendor to save.`);
     },
     [speak]
   );
@@ -556,6 +766,7 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     (d: SaleWorkflowDraft) => {
       saleDraftRef.current = d;
       setActiveWorkflow('sale');
+      setCurrentTask('Create Sale');
       const subtotalPaisa = d.items.reduce((s, it) => s + Math.round(it.qty * it.ratePaisa), 0);
       const totalPaisa = Math.max(0, subtotalPaisa - toPaisa(d.discountPkr) + toPaisa(d.freightPkr));
       const paidPaisa =
@@ -568,20 +779,18 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
               : 0;
       const duePaisa = Math.max(0, totalPaisa - paidPaisa);
 
-      const itemLines = d.items.map((it) => ({
-        label: `${it.name} (${it.qty} ${it.unitName})`,
-        value: `${formatPKR(Math.round(it.qty * it.ratePaisa))} @ ${formatPKR(it.ratePaisa)}`,
-      }));
-
       setPendingPreview({
         title: 'Sale Invoice Preview',
         lines: [
           { label: 'Customer', value: d.customerName || '(Missing)' },
-          ...itemLines,
+          ...d.items.map((it) => ({
+            label: `${it.name} (${it.qty} ${it.unitName})`,
+            value: `${formatPKR(Math.round(it.qty * it.ratePaisa))} @ ${formatPKR(it.ratePaisa)}`,
+          })),
           ...(d.discountPkr > 0 ? [{ label: 'Discount', value: formatPKR(toPaisa(d.discountPkr)) }] : []),
           { label: 'Grand Total', value: formatPKR(totalPaisa) },
           { label: 'Paid', value: formatPKR(paidPaisa) },
-          { label: 'Remaining Due', value: formatPKR(duePaisa) },
+          { label: 'Due', value: formatPKR(duePaisa) },
         ],
       });
 
@@ -614,349 +823,353 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       if (d.cashExplicit && d.cashPaidPkr === 0 && totalPaisa > 0) {
         d.cashPaidPkr = totalPaisa / 100;
       }
-
       setMissingInfo('');
       setState('waiting_for_confirmation');
-      speak(
-        `Total sale is ${Math.round(totalPaisa / 100)} rupees. Paid ${Math.round((d.cashPaidPkr + d.bankPaidPkr))} rupees. Remaining ${Math.round(Math.max(0, totalPaisa / 100 - d.cashPaidPkr - d.bankPaidPkr))} rupees. Confirm this sale?`
-      );
+      speak(`Total sale is ${Math.round(totalPaisa / 100)} rupees. Confirm this sale?`);
     },
     [speak]
   );
 
-  const handleCommandText = useCallback(
-    async (rawInput: string, bypassWakeWord = false) => {
-      const trimmed = rawInput.trim();
-      if (!trimmed) return;
-
-      setErrorMessage(null);
-      setTranscript(trimmed);
-      appendHistory('user', trimmed);
-
-      // Wake-word gating unless in active conversation or manual/bypass command
-      let cmd = trimmed;
-      const now = Date.now();
-      const inConversation =
-        workflowRef.current !== 'none' ||
-        stateRef.current === 'listening_for_command' ||
-        stateRef.current === 'filling_form' ||
-        stateRef.current === 'waiting_for_confirmation' ||
-        now < wakeActiveUntilRef.current;
-
-      if (!bypassWakeWord && !inConversation) {
-        const wake = detectWakeWord(trimmed);
-        if (!wake.detected) {
-          // Ignore ambient chatter when waiting for wake word "System"
-          return;
-        }
-        setState('wake_word_detected');
-        setCurrentAction('Wake word "SYSTEM" detected');
-        wakeActiveUntilRef.current = now + 20000;
-        if (!wake.commandAfterWakeWord) {
-          setState('listening_for_command');
-          setInterpretedCommand('Wake word "SYSTEM"');
-          speak('Yes, I am listening.');
-          return;
-        }
-        cmd = wake.commandAfterWakeWord;
-      } else {
-        // Strip leading "System" if user included it mid-workflow
-        const wake = detectWakeWord(trimmed);
-        if (wake.detected && wake.commandAfterWakeWord) {
-          cmd = wake.commandAfterWakeWord;
-        }
-        wakeActiveUntilRef.current = now + 20000;
-      }
-
-      setState('processing_command');
+  // Execute a single atomic step; returns 'continue' | 'stop_queue' | 'wait_discard'
+  const executeSingleClause = useCallback(
+    async (cmd: string, hasMoreClauses: boolean): Promise<'continue' | 'stop_queue' | 'wait_discard'> => {
       setInterpretedCommand(cmd);
 
-      // 1. Global Interruption & Control Commands
+      // 1. Global controls
       const ctrl = detectGlobalControl(cmd);
-      if (ctrl === 'DISABLE_VOICE') {
+      if (ctrl === 'STOP_PERMANENT') {
+        conversationActiveRef.current = false;
+        setConversationActive(false);
         recorderRef.current?.stop();
         setMicRunning(false);
         setState('disabled');
-        setPrefs((p) => {
-          const n = { ...p, enabled: false };
-          localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(n));
-          return n;
-        });
-        speak('Voice control turned off.');
-        return;
+        setCurrentAction('Voice assistant disabled');
+        const next = { ...prefsRef.current, enabled: false };
+        setPrefs(next);
+        localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(next));
+        speak('Voice assistant turned off.');
+        return 'stop_queue';
       }
       if (ctrl === 'PAUSE') {
         recorderRef.current?.stop();
         setMicRunning(false);
         setState('paused');
         setCurrentAction('Listening paused');
-        speak('Voice listening paused.');
-        return;
-      }
-      if (ctrl === 'STOP') {
-        recorderRef.current?.stop();
-        setMicRunning(false);
-        setState('paused');
-        setCurrentAction('Stopped listening');
-        return;
+        speak('Listening paused.');
+        return 'stop_queue';
       }
       if (ctrl === 'REPEAT') {
         if (lastReplyRef.current) speak(lastReplyRef.current);
-        return;
+        return 'stop_queue';
+      }
+      if (ctrl === 'CLEAR_CONVERSATION') {
+        setHistory([]);
+        setTranscript('');
+        setFinalTranscript('');
+        resetWorkflow(idleReadyState());
+        speak('Conversation cleared.');
+        return 'stop_queue';
       }
       if (ctrl === 'CANCEL') {
-        resetWorkflow('waiting_for_wake_word');
+        dispatchVoiceUIAction({ type: 'customers:cancel_form' });
+        dispatchVoiceUIAction({ type: 'vendors:cancel_form' });
+        resetWorkflow(idleReadyState());
         setCurrentAction('Cancelled current task');
-        speak('Cancelled current task.');
-        return;
+        speak('Current task cancelled.');
+        return 'continue';
       }
       if (ctrl === 'GO_BACK') {
         setState('navigating');
-        setCurrentAction('Navigating back');
+        setCurrentAction('Going back');
         router.back();
+        await delay(250);
         speak('Going back.');
-        setState('waiting_for_wake_word');
-        return;
+        setState(idleReadyState());
+        return 'continue';
       }
       if (ctrl === 'OPEN_DASHBOARD') {
-        setState('navigating');
-        setCurrentAction('Opening Dashboard');
-        router.push('/dashboard');
-        speak('Opening the dashboard.');
-        setState('waiting_for_wake_word');
-        return;
+        await navigateAndWait('/dashboard', 'Dashboard');
+        setLastSuccessOp('Opened Dashboard');
+        speak('Dashboard opened.');
+        setState(idleReadyState());
+        return 'continue';
       }
       if (ctrl === 'HELP') {
-        speak(
-          'Say System, followed by commands like: create a customer, make a sale, purchase from vendor, add expense, receive cash, show today sales, or print this invoice.'
-        );
-        setState('waiting_for_wake_word');
-        return;
+        speak('I am listening continuously. Say Open customers, Click Add New Customer, Create customer Nasr, Save customer, Open vendors, Add diesel expense, or Voice off.');
+        setState(idleReadyState());
+        return 'stop_queue';
       }
 
-      // Refresh catalog lazily if empty
-      if (catalogRef.current.items.length === 0 && catalogRef.current.customers.length === 0) {
-        await loadCatalog();
+      // 2. Discard-form confirmation handling
+      if (workflowRef.current === 'discard_confirm') {
+        if (isExplicitConfirmation(cmd)) {
+          dispatchVoiceUIAction({ type: 'customers:cancel_form' });
+          dispatchVoiceUIAction({ type: 'vendors:cancel_form' });
+          const remaining = [...pendingAfterDiscardRef.current];
+          resetWorkflow(idleReadyState());
+          speak('Form discarded.');
+          for (const nextClause of remaining) {
+            await executeSingleClause(nextClause, false);
+          }
+          return 'stop_queue';
+        }
+        if (isExplicitRejection(cmd)) {
+          pendingAfterDiscardRef.current = [];
+          setActiveWorkflow(activeFormRef.current.page === '/vendors' ? 'vendor_create' : 'customer_create');
+          setState(idleReadyState());
+          speak('Keeping the current form open.');
+          return 'stop_queue';
+        }
       }
 
-      // 2. Confirmation / Rejection when waiting_for_confirmation
+      // 3. Cancel active form ("Cancel this", "Cancel this form", "Is form ko band kar do")
+      if (/\b(cancel\s+(?:this(?:\s+form)?|form|it)|close\s+(?:this\s+)?form|is\s+form\s+ko\s+band\s+kar(?:\s*do)?)\b/i.test(cmd)) {
+        const hasUnsaved =
+          activeFormRef.current.isDirty ||
+          Boolean(
+            (customerDraftRef.current && (customerDraftRef.current.name || customerDraftRef.current.phone || customerDraftRef.current.address)) ||
+              (vendorDraftRef.current && (vendorDraftRef.current.name || vendorDraftRef.current.phone)) ||
+              (saleDraftRef.current && saleDraftRef.current.items.length > 0)
+          );
+
+        if (hasUnsaved) {
+          setActiveWorkflow('discard_confirm');
+          setState('waiting_for_confirmation');
+          setMissingInfo('Discard unsaved form?');
+          setPendingPreview({
+            title: 'Unsaved Form Changes',
+            lines: [{ label: 'Action', value: 'Discard unsaved form data?' }],
+          });
+          speak('The form contains unsaved data. Should I discard it?');
+          return 'wait_discard';
+        }
+        dispatchVoiceUIAction({ type: 'customers:cancel_form' });
+        dispatchVoiceUIAction({ type: 'vendors:cancel_form' });
+        resetWorkflow(idleReadyState());
+        speak('Form closed.');
+        return 'continue';
+      }
+
+      // 4. Explicit Save Customer / Save Vendor / Confirm Transaction
+      if (/\b(save\s+(?:this\s+)?customer|customer\s+save\s+kar(?:\s*do)?)\b/i.test(cmd)) {
+        const d = customerDraftRef.current;
+        if (!d || !d.name) {
+          speak('Please tell me the customer name first before saving.');
+          return 'stop_queue';
+        }
+        if (d.openingBalancePkr > 0 && !d.openingBalanceType) {
+          setState('filling_form');
+          speak('Is this opening balance an amount the customer owes us, or an advance or credit belonging to the customer?');
+          return 'stop_queue';
+        }
+        if (d.openingBalancePkr > 0 && stateRef.current !== 'waiting_for_confirmation') {
+          setState('waiting_for_confirmation');
+          speak(`Opening balance is ${d.openingBalancePkr} rupees ${d.openingBalanceType}. Confirm saving?`);
+          return 'stop_queue';
+        }
+        workflowRef.current = 'customer_create';
+        await commitActiveWorkflow();
+        return 'continue';
+      }
+
+      if (/\b(save\s+(?:this\s+)?vendor|vendor\s+save\s+kar(?:\s*do)?)\b/i.test(cmd)) {
+        if (!vendorDraftRef.current?.name) {
+          speak('Please tell me the vendor name first.');
+          return 'stop_queue';
+        }
+        workflowRef.current = 'vendor_create';
+        await commitActiveWorkflow();
+        return 'continue';
+      }
+
       if (stateRef.current === 'waiting_for_confirmation' && workflowRef.current !== 'none') {
         if (isExplicitConfirmation(cmd)) {
           await commitActiveWorkflow();
-          return;
+          return 'continue';
         }
         if (isExplicitRejection(cmd)) {
-          resetWorkflow('waiting_for_wake_word');
-          speak('Operation cancelled.');
-          return;
+          dispatchVoiceUIAction({ type: 'customers:cancel_form' });
+          dispatchVoiceUIAction({ type: 'vendors:cancel_form' });
+          resetWorkflow(idleReadyState());
+          speak('Cancelled.');
+          return 'stop_queue';
         }
       }
 
-      // 3. Follow-up inside an active multi-step workflow
-      if (workflowRef.current === 'customer_create' && customerDraftRef.current && !/^(system\s+)?(make a sale|create|open|show|purchase|add expense)/i.test(cmd)) {
-        const updated = extractCustomerFields(cmd, customerDraftRef.current);
-        setState('filling_form');
-        setCurrentAction('Updating customer form');
-        updateCustomerDraftPrompt(updated);
-        return;
+      // 5. Button: "Click Add New Customer" / "Add New Customer button par click karo" / "Create another customer"
+      if (/\b(click\s+(?:add\s+new\s+customer|add\s+customer)|add\s+new\s+customer\s+button|create\s+another\s+customer)\b/i.test(cmd)) {
+        await navigateAndWait('/customers', 'Customers');
+        const blank: CustomerCreateDraft = { name: '', phone: '', address: '', openingBalancePkr: 0, openingBalanceType: null };
+        const maybeNamed = /\bnamed\b|\bname\b|\bnaam\b/i.test(cmd) ? extractCustomerFields(cmd, blank) : blank;
+        dispatchVoiceUIAction({ type: 'customers:open_add', reset: true });
+        await delay(120);
+        if (maybeNamed.name) {
+          syncCustomerDraftAndPrompt(maybeNamed, !hasMoreClauses);
+        } else {
+          customerDraftRef.current = blank;
+          setActiveWorkflow('customer_create');
+          setCurrentTask('Create Customer');
+          setCurrentForm('Add Customer');
+          setState('filling_form');
+          setLastSuccessOp('Opened Add New Customer form');
+          if (!hasMoreClauses) speak('New customer form is open. Please tell me the details.');
+        }
+        return 'continue';
       }
 
-      if (workflowRef.current === 'sale' && saleDraftRef.current && !/^(open|create a customer|add expense|purchase)/i.test(cmd)) {
-        const d = { ...saleDraftRef.current, items: [...saleDraftRef.current.items] };
-        const norm = normalizeSpokenText(cmd);
-        const lower = norm.toLowerCase();
-
-        // Check customer selection
-        const custMatches = findMatchesForQuery(cmd, catalogRef.current.customers, 'sale');
-        if (!d.customerId && custMatches.length > 0) {
-          if (custMatches.length > 1 && custMatches[0].confidence - custMatches[1].confidence <= 0.08) {
-            setClarifyOptions(
-              custMatches.map((m) => ({
-                label: m.name,
-                onPick: () => {
-                  setClarifyOptions([]);
-                  updateSaleDraftPrompt({ ...d, customerId: m.id, customerName: m.name });
-                },
-              }))
-            );
-            speak(`I found multiple customers matching ${custMatches[0].name}. Please select the correct one.`);
-            return;
-          }
-          d.customerId = custMatches[0].id;
-          d.customerName = custMatches[0].name;
-        }
-
-        // Parse items / prices / payment
-        const parsed = parseVoiceCommand(cmd, {
-          customers: catalogRef.current.customers,
-          vendors: catalogRef.current.vendors,
-          items: catalogRef.current.items,
-        });
-
-        if (parsed.intent === 'REMOVE_ITEM' && parsed.itemMatch) {
-          d.items = d.items.filter((it) => it.itemId !== parsed.itemMatch!.id);
-        } else if (parsed.intent === 'SET_UNIT_PRICE' && parsed.ratePaisa && d.items.length > 0) {
-          d.items[d.items.length - 1].ratePaisa = parsed.ratePaisa;
-        } else if (parsed.intent === 'SET_QUANTITY' && parsed.quantity && d.items.length > 0) {
-          d.items[d.items.length - 1].qty = parsed.quantity;
-        } else if (parsed.items.length > 0 && parsed.items[0].itemMatch) {
-          for (const pi of parsed.items) {
-            if (!pi.itemMatch) continue;
-            d.items.push({
-              itemId: pi.itemMatch.id,
-              name: pi.itemMatch.name,
-              unitName: pi.unit || pi.itemMatch.unitName || 'Piece',
-              qty: pi.quantity && pi.quantity > 0 ? pi.quantity : 1,
-              ratePaisa: pi.ratePaisa ?? pi.itemMatch.ratePaisa ?? 0,
-            });
-          }
-        } else if (d.items.some((x) => x.ratePaisa <= 0)) {
-          const num = norm.match(/\b(\d+(?:\.\d+)?)\b/);
-          if (num) {
-            const target = d.items.find((x) => x.ratePaisa <= 0);
-            if (target) target.ratePaisa = toPaisa(parseFloat(num[1]));
-          }
-        }
-
-        if (parsed.discountPaisa > 0) d.discountPkr = parsed.discountPaisa / 100;
-        if (parsed.freightPaisa > 0) d.freightPkr = parsed.freightPaisa / 100;
-        if (/\b(credit|udhar)\b/i.test(lower)) d.creditExplicit = true;
-        if (/\b(cash sale|cash mein|make it cash)\b/i.test(lower)) d.cashExplicit = true;
-        if (parsed.paidPaisa !== null && parsed.paidPaisa > 0) {
-          if (parsed.paymentMethod === 'bank') d.bankPaidPkr = parsed.paidPaisa / 100;
-          else d.cashPaidPkr = parsed.paidPaisa / 100;
-        }
-
-        updateSaleDraftPrompt(d);
-        return;
+      // 6. Button: "Click Add New Vendor" / "Create a new vendor" / "Create another vendor"
+      if (/\b(click\s+(?:add\s+new\s+vendor|add\s+vendor)|(?:create|add)\s+(?:a\s+new|another)\s+vendor)\b/i.test(cmd)) {
+        await navigateAndWait('/vendors', 'Vendors');
+        const blank: VendorCreateDraft = { name: '', phone: '', address: '', openingBalancePkr: 0, openingBalanceType: null };
+        const maybeNamed = /\bnamed\b|\bname\b/i.test(cmd) ? extractVendorFields(cmd, blank) : blank;
+        dispatchVoiceUIAction({ type: 'vendors:open_add', reset: true });
+        await delay(120);
+        syncVendorDraftAndPrompt(maybeNamed, !hasMoreClauses);
+        return 'continue';
       }
 
-      if (workflowRef.current === 'expense' && expenseDraftRef.current) {
-        const { draft } = extractExpenseFields(cmd, catalogRef.current.expenseCategories, expenseDraftRef.current);
+      // 7. Create a new customer (with or without inline fields)
+      if (/\b(create|new|add)\s+(a\s+)?(?:new\s+)?customer\b|\bnaya\s+customer\s+(?:add\s+karo|banao)\b|\bcustomer\s+banao\b|\badd\s+.+\s+as\s+(a\s+)?customer\b/i.test(cmd)) {
+        await navigateAndWait('/customers', 'Customers');
+        dispatchVoiceUIAction({ type: 'customers:open_add', reset: true });
+        await delay(120);
+        const cleaned = cmd.replace(/\b(as\s+a\s+customer|create\s+(?:a\s+)?(?:new\s+)?customer|add\s+(?:a\s+)?(?:new\s+)?customer|naya\s+customer\s+(?:add\s+karo|banao))\b/gi, '').trim();
+        const extracted = extractCustomerFields(cleaned);
+        syncCustomerDraftAndPrompt(extracted, !hasMoreClauses);
+        return 'continue';
+      }
+
+      // 8. Customer Form Field Entry when customer_create or on /customers modal open
+      if (
+        (workflowRef.current === 'customer_create' || (activeFormRef.current.isOpen && activeFormRef.current.page === '/customers')) &&
+        /\b(name|named|naam|phone|number|address|opening|balance|debit|credit)\b|^\s*03\d{9}\s*$/i.test(cmd) &&
+        !/\b(vendor|sale|purchase|expense|open\s+|go\s+to\s+)\b/i.test(cmd)
+      ) {
+        const current = customerDraftRef.current || { name: '', phone: '', address: '', openingBalancePkr: 0, openingBalanceType: null };
+        const updated = extractCustomerFields(cmd, current);
+        syncCustomerDraftAndPrompt(updated, !hasMoreClauses);
+        return 'continue';
+      }
+
+      // 9. Vendor Form Field Entry when vendor_create
+      if (
+        workflowRef.current === 'vendor_create' &&
+        /\b(name|named|naam|phone|number|address|opening|balance)\b|^\s*03\d{9}\s*$/i.test(cmd) &&
+        !/\b(customer|sale|purchase|expense|open\s+|go\s+to\s+)\b/i.test(cmd)
+      ) {
+        const current = vendorDraftRef.current || { name: '', phone: '', address: '', openingBalancePkr: 0, openingBalanceType: null };
+        const updated = extractVendorFields(cmd, current);
+        syncVendorDraftAndPrompt(updated, !hasMoreClauses);
+        return 'continue';
+      }
+
+      // 10. Printing ("Print this invoice", "Print today's report", "Print cash book")
+      if (/\bprint\b/i.test(cmd)) {
+        setState('printing');
+        if (pathnameRef.current.startsWith('/sales/') && pathnameRef.current !== '/sales') {
+          setCurrentAction('Printing invoice');
+          dispatchVoiceUIAction({ type: 'print_invoice' });
+          setLastSuccessOp('Initiated invoice print');
+          speak('Opening print layout for this invoice.');
+        } else if (pathnameRef.current === '/finance/expenses') {
+          dispatchVoiceUIAction({ type: 'expenses:print_report' });
+          setLastSuccessOp('Initiated expense report print');
+          speak('Opening expense report print view.');
+        } else if (pathnameRef.current === '/reports') {
+          dispatchVoiceUIAction({ type: 'reports:print_report' });
+          setLastSuccessOp('Initiated report print');
+          speak('Opening report print view.');
+        } else if (/\b(today'?s?\s+report|sales\s+report|report)\b/i.test(cmd)) {
+          await navigateAndWait('/reports', 'Reports');
+          dispatchVoiceUIAction({ type: 'reports:select_tab', tab: 'sales' });
+          await delay(300);
+          dispatchVoiceUIAction({ type: 'reports:print_report' });
+          setLastSuccessOp('Initiated sales report print');
+          speak('Opening today report print view.');
+        } else {
+          window.print();
+          speak('Print preview opened.');
+        }
+        setState(idleReadyState());
+        return 'continue';
+      }
+
+      // 11. Today's Sales / Profit / Cash / Bank Balance queries
+      if (/\b(today'?s?\s+(total\s+)?sales|aaj\s+ki\s+sale)\b/i.test(cmd)) {
+        const d = await fetch('/api/dashboard').then((r) => r.json());
+        const todaySales = Number(d.kpis?.todaySales ?? 0);
+        await navigateAndWait('/sales', 'Sales');
+        speak(`Today's total sales are ${Math.round(todaySales / 100)} rupees.`);
+        setState(idleReadyState());
+        return 'continue';
+      }
+      if (/\b(today'?s?\s+expenses)\b/i.test(cmd)) {
+        const today = todayISO();
+        const ex = await fetch(`/api/finance/expenses?startDate=${today}&endDate=${today}`).then((r) => r.json());
+        const sum = (ex.rows || []).reduce((s: number, r: { amount_paisa: number }) => s + Number(r.amount_paisa || 0), 0);
+        await navigateAndWait('/finance/expenses', 'Expenses');
+        speak(`Today's total expenses are ${Math.round(sum / 100)} rupees.`);
+        setState(idleReadyState());
+        return 'continue';
+      }
+      if (/\b(total\s+profit|profit\s+this\s+month|net\s+profit)\b/i.test(cmd)) {
+        const d = await fetch('/api/dashboard').then((r) => r.json());
+        const net = Number(d.kpis?.netProfit ?? 0);
+        await navigateAndWait('/reports', 'Reports');
+        speak(`Net profit this month is ${Math.round(net / 100)} rupees.`);
+        setState(idleReadyState());
+        return 'continue';
+      }
+
+      // 12. Expenses ("Add diesel expense of 3000 in cash")
+      if (/\b(add|record|new)\s+(an\s+)?expense\b|\bkharcha\b|\bexpense\s+(?:of|for)\b|\badd\s+diesel\s+expense\b/i.test(cmd)) {
+        await navigateAndWait('/finance/expenses', 'Expenses');
+        const { draft, unmatchedCategoryName } = extractExpenseFields(cmd, catalogRef.current.expenseCategories);
         expenseDraftRef.current = draft;
+        setActiveWorkflow('expense');
+        setCurrentTask('Record Expense');
+        dispatchVoiceUIAction({
+          type: 'expenses:fill_form',
+          fields: {
+            categoryId: draft.categoryId ?? undefined,
+            amountPkr: draft.amountPkr,
+            method: draft.method,
+            description: draft.description,
+          },
+        });
         setPendingPreview({
           title: 'Expense Preview',
           lines: [
-            { label: 'Category', value: draft.categoryName || '(Select category)' },
+            { label: 'Category', value: draft.categoryName || unmatchedCategoryName || '(Select)' },
             { label: 'Amount', value: formatPKR(toPaisa(draft.amountPkr)) },
             { label: 'Method', value: draft.method.toUpperCase() },
-            { label: 'Date', value: draft.expenseDate },
           ],
         });
         if (draft.categoryId && draft.amountPkr > 0) {
           setState('waiting_for_confirmation');
-          speak(`${draft.categoryName} expense of ${draft.amountPkr} rupees, paid in ${draft.method}. Confirm?`);
+          speak(`${draft.categoryName} expense of ${draft.amountPkr} rupees in ${draft.method}. Confirm?`);
+          return 'stop_queue';
         }
-        return;
+        setState('filling_form');
+        speak('Expenses page opened. Please state the expense amount and payment method.');
+        return 'continue';
       }
 
-      // 4. Printing commands (Level 1 / Print action)
-      if (/\bprint\b/i.test(cmd)) {
-        setState('printing');
-        if (pathname.startsWith('/sales/') && pathname !== '/sales') {
-          setCurrentAction('Opening invoice print layout');
-          window.dispatchEvent(new CustomEvent('erp-voice-action', { detail: { type: 'print_invoice' } }));
-          speak('Opening the print layout for this invoice.');
-        } else if (/\b(last\s+receipt|last\s+invoice)\b/i.test(cmd)) {
-          const r = await fetch('/api/sales?pageSize=1').then((x) => x.json());
-          const latest = r.rows?.[0];
-          if (latest) {
-            router.push(`/sales/${latest.id}`);
-            speak(`Opening last invoice ${latest.invoice_no}. Say System, print this invoice to print it.`);
-          } else {
-            speak('No saved invoices found to print.');
-          }
-        } else if (/\b(report|cash\s+book|statement)\b/i.test(cmd)) {
-          setCurrentAction('Opening print preview');
-          window.print();
-          speak('Print preview opened.');
-        } else {
-          window.print();
-          speak('Print preview opened.');
-        }
-        setState('waiting_for_wake_word');
-        return;
-      }
-
-      // 5. Find Invoice N
-      const invMatch = cmd.match(/\b(?:find|open|show)\s+invoice\s+(?:number\s+)?([A-Za-z0-9-]+)\b/i);
-      if (invMatch) {
-        const q = invMatch[1];
-        const res = await fetch(`/api/sales?search=${encodeURIComponent(q)}&pageSize=5`).then((r) => r.json());
-        const found = res.rows || [];
-        if (found.length === 1) {
-          setState('navigating');
-          router.push(`/sales/${found[0].id}`);
-          speak(`Opening invoice ${found[0].invoice_no} for ${found[0].customer_name}.`);
-        } else if (found.length > 1) {
-          router.push('/sales');
-          speak(`Found ${found.length} matching invoices. Opening Sales list.`);
-        } else {
-          speak(`I could not find invoice ${q}.`);
-        }
-        setState('waiting_for_wake_word');
-        return;
-      }
-
-      // 6. Start Customer Creation
-      if (/\b(create|new|add)\s+(a\s+)?customer\b|\bcustomer\s+(banao|add karo)\b|\badd\s+.+\s+as\s+(a\s+)?customer\b/i.test(cmd)) {
-        setState('navigating');
-        setCurrentAction('Opening Customers page');
-        router.push('/customers?action=add');
-        const cleanedForName = cmd.replace(/\b(as\s+a\s+customer|create\s+(?:a\s+)?(?:new\s+)?customer|add\s+(?:a\s+)?(?:new\s+)?customer)\b/gi, '').trim();
-        const initial = extractCustomerFields(cleanedForName || cmd);
-        updateCustomerDraftPrompt(initial);
-        return;
-      }
-
-      // 7. Customer Receipt / Advance
+      // 13. Customer Receipt / Advance
       if (/\b(receive|jama|wasool)\b/i.test(cmd) && !/\b(sell|sale|purchase)\b/i.test(cmd)) {
         const norm = normalizeSpokenText(cmd);
         const amtM = norm.match(/\b(\d+(?:\.\d+)?)\b/);
         const amountPkr = amtM ? parseFloat(amtM[1]) : 0;
         const method: 'cash' | 'bank' = /\bbank|online|transfer\b/i.test(cmd) ? 'bank' : 'cash';
         const custMatches = findMatchesForQuery(cmd, catalogRef.current.customers, 'sale');
-
-        if (custMatches.length > 1 && custMatches[0].confidence - custMatches[1].confidence <= 0.08) {
-          setClarifyOptions(
-            custMatches.map((m) => ({
-              label: m.name,
-              onPick: () => {
-                setClarifyOptions([]);
-                receiptDraftRef.current = {
-                  customerId: m.id,
-                  customerName: m.name,
-                  amountPkr,
-                  method,
-                  accountId: method === 'bank' ? (catalogRef.current.bankAccounts[0]?.id ?? 1) : (catalogRef.current.cashAccounts[0]?.id ?? 1),
-                  remarks: `Voice Receipt: ${cmd}`,
-                };
-                setActiveWorkflow('customer_receipt');
-                setPendingPreview({
-                  title: 'Customer Receipt Preview',
-                  lines: [
-                    { label: 'Customer', value: m.name },
-                    { label: 'Amount', value: formatPKR(toPaisa(amountPkr)) },
-                    { label: 'Method', value: method.toUpperCase() },
-                  ],
-                });
-                setState('waiting_for_confirmation');
-                speak(`Customer ${m.name}, amount ${amountPkr} rupees, ${method}. Confirm?`);
-              },
-            }))
-          );
-          speak('Multiple customers match. Please select the correct customer.');
-          return;
-        }
-
         const cust = custMatches[0] || null;
-        if (!cust || amountPkr <= 0) {
-          router.push(method === 'bank' ? '/finance/bank-receipts' : '/finance/cash-receipts');
-          speak('Opening receipt page. Please specify customer name and amount.');
-          setState('waiting_for_wake_word');
-          return;
-        }
 
+        if (!cust || amountPkr <= 0) {
+          await navigateAndWait(method === 'bank' ? '/finance/bank-receipts' : '/finance/cash-receipts', 'Receipts');
+          speak('Opening receipts. Please say the customer name and amount.');
+          setState(idleReadyState());
+          return 'continue';
+        }
         receiptDraftRef.current = {
           customerId: cust.id,
           customerName: cust.name,
@@ -966,6 +1179,7 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
           remarks: `Voice Receipt: ${cmd}`,
         };
         setActiveWorkflow('customer_receipt');
+        setCurrentTask('Customer Receipt');
         setPendingPreview({
           title: 'Customer Receipt Preview',
           lines: [
@@ -975,146 +1189,73 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
           ],
         });
         setState('waiting_for_confirmation');
-        speak(`Customer ${cust.name}, amount ${amountPkr} rupees, ${method}. Confirm?`);
-        return;
+        speak(`Receive ${amountPkr} rupees in ${method} from ${cust.name}. Confirm?`);
+        return 'stop_queue';
       }
 
-      // 8. Customer Balance / Ledger Query
+      // 14. Customer Ledger / Balance
       if (/\b(balance|ledger|khata|dues?|baqaya)\b/i.test(cmd) && !/\b(cash balance|bank balance)\b/i.test(cmd)) {
         const custMatches = findMatchesForQuery(cmd, catalogRef.current.customers, 'sale');
         if (custMatches.length > 0) {
           const cust = custMatches[0];
           const lRes = await fetch(`/api/customers/${cust.id}/ledger`).then((r) => r.json());
           const bal = Number(lRes.currentBalancePaisa ?? 0);
-          setState('navigating');
-          router.push(`/customers/${cust.id}/ledger`);
-          const label = bal > 0 ? `${Math.round(bal / 100)} rupees receivable` : bal < 0 ? `${Math.round(Math.abs(bal) / 100)} rupees advance` : 'zero settled';
-          speak(`Opening ${cust.name}'s ledger. Remaining balance is ${label}.`);
-          setState('waiting_for_wake_word');
-          return;
+          await navigateAndWait(`/customers/${cust.id}/ledger`, `${cust.name} Ledger`);
+          speak(`${cust.name} balance is ${Math.round(Math.abs(bal) / 100)} rupees ${bal > 0 ? 'receivable' : bal < 0 ? 'advance' : 'settled'}.`);
+          setState(idleReadyState());
+          return 'continue';
         }
       }
 
-      // 9. Cash & Bank Balance / Transfer
-      if (/\bcurrent\s+cash\s+balance\b|\bshow\s+cash\s+balance\b/i.test(cmd)) {
-        const acc = await fetch('/api/finance/accounts').then((r) => r.json());
-        const bal = (acc.cashAccounts || []).reduce((s: number, a: { balance_paisa: number }) => s + (a.balance_paisa || 0), 0);
-        router.push('/finance/cash');
-        speak(`Current cash balance is ${Math.round(bal / 100)} rupees.`);
-        setState('waiting_for_wake_word');
-        return;
-      }
-      if (/\b(show\s+)?bank\s+balance\b/i.test(cmd)) {
-        const acc = await fetch('/api/finance/accounts').then((r) => r.json());
-        const bal = (acc.bankAccounts || []).reduce((s: number, a: { balance_paisa: number }) => s + (a.balance_paisa || 0), 0);
-        router.push('/finance/banks');
-        speak(`Total bank balance is ${Math.round(bal / 100)} rupees.`);
-        setState('waiting_for_wake_word');
-        return;
-      }
-      if (/\b(deposit|withdraw|transfer)\b/i.test(cmd) && /\d+/.test(normalizeSpokenText(cmd))) {
-        const norm = normalizeSpokenText(cmd);
-        const amtM = norm.match(/\b(\d+(?:\.\d+)?)\b/);
-        const amountPkr = amtM ? parseFloat(amtM[1]) : 0;
-        const cashAcc = catalogRef.current.cashAccounts[0];
-        const bankAcc = catalogRef.current.bankAccounts[0];
-        if (!cashAcc || !bankAcc || amountPkr <= 0) {
-          router.push('/finance/transfers');
-          speak('Opening Bank Transfers page. Please ensure both cash and bank accounts exist.');
-          setState('waiting_for_wake_word');
-          return;
+      // 15. Sale Workflow
+      if (/\b(make\s+a\s+sale|new\s+sale|start\s+(?:a\s+)?(?:new\s+)?sale|sell|sale\s+karo|sale\s+banao)\b/i.test(cmd) || workflowRef.current === 'sale') {
+        if (pathnameRef.current !== '/pos' && pathnameRef.current !== '/voice-pos') {
+          await navigateAndWait('/pos', 'Manual POS');
         }
-        const isWithdraw = /\b(withdraw|from\s+bank)\b/i.test(cmd);
-        const draft: TransferWorkflowDraft = isWithdraw
-          ? { fromType: 'bank', fromAccountId: bankAcc.id, fromName: bankAcc.bank_name, toType: 'cash', toAccountId: cashAcc.id, toName: cashAcc.name, amountPkr, description: cmd }
-          : { fromType: 'cash', fromAccountId: cashAcc.id, fromName: cashAcc.name, toType: 'bank', toAccountId: bankAcc.id, toName: bankAcc.bank_name, amountPkr, description: cmd };
-        transferDraftRef.current = draft;
-        setActiveWorkflow('transfer');
-        router.push('/finance/transfers');
-        setPendingPreview({
-          title: 'Account Transfer Preview',
-          lines: [
-            { label: 'From', value: `${draft.fromType.toUpperCase()} — ${draft.fromName}` },
-            { label: 'To', value: `${draft.toType.toUpperCase()} — ${draft.toName}` },
-            { label: 'Amount', value: formatPKR(toPaisa(amountPkr)) },
-          ],
+        const parsed = parseVoiceCommand(cmd, {
+          customers: catalogRef.current.customers,
+          vendors: catalogRef.current.vendors,
+          items: catalogRef.current.items,
         });
-        setState('waiting_for_confirmation');
-        speak(`Transfer ${amountPkr} rupees from ${draft.fromName} to ${draft.toName}. Confirm?`);
-        return;
-      }
-
-      // 10. Expenses
-      if (/\b(add|record|new)\s+(an\s+)?expense\b|\bkharcha\b|\bexpense\s+of\b/i.test(cmd)) {
-        router.push('/finance/expenses');
-        const { draft, unmatchedCategoryName } = extractExpenseFields(cmd, catalogRef.current.expenseCategories);
-        expenseDraftRef.current = draft;
-        setActiveWorkflow('expense');
-        setPendingPreview({
-          title: 'Expense Preview',
-          lines: [
-            { label: 'Category', value: draft.categoryName || unmatchedCategoryName || '(Select category)' },
-            { label: 'Amount', value: formatPKR(toPaisa(draft.amountPkr)) },
-            { label: 'Method', value: draft.method.toUpperCase() },
-            { label: 'Date', value: draft.expenseDate },
-          ],
-        });
-        if (unmatchedCategoryName && !draft.categoryId) {
-          setState('filling_form');
-          setClarifyOptions(
-            catalogRef.current.expenseCategories.map((c) => ({
-              label: c.name,
-              onPick: () => {
-                setClarifyOptions([]);
-                expenseDraftRef.current = { ...draft, categoryId: c.id, categoryName: c.name };
-                setState('waiting_for_confirmation');
-                speak(`Selected category ${c.name}. Confirm expense of ${draft.amountPkr} rupees?`);
-              },
-            }))
-          );
-          speak(`Category "${unmatchedCategoryName}" does not exist. Please pick an existing category below.`);
-          return;
+        const existing = saleDraftRef.current || {
+          draftId: `voice-sale-${Date.now()}`,
+          customerId: null,
+          customerName: '',
+          items: [],
+          discountPkr: 0,
+          freightPkr: 0,
+          cashPaidPkr: 0,
+          bankPaidPkr: 0,
+          creditExplicit: false,
+          cashExplicit: false,
+        };
+        const next: SaleWorkflowDraft = {
+          ...existing,
+          items: [...existing.items],
+          customerId: parsed.customerMatch?.id ?? existing.customerId,
+          customerName: parsed.customerMatch?.name ?? existing.customerName,
+        };
+        for (const pi of parsed.items) {
+          if (pi.itemMatch) {
+            next.items.push({
+              itemId: pi.itemMatch.id,
+              name: pi.itemMatch.name,
+              unitName: pi.unit || pi.itemMatch.unitName || 'Piece',
+              qty: pi.quantity || 1,
+              ratePaisa: pi.ratePaisa ?? pi.itemMatch.ratePaisa ?? 0,
+            });
+          }
         }
-        if (draft.amountPkr > 0 && draft.categoryId) {
-          setState('waiting_for_confirmation');
-          speak(`${draft.categoryName} expense of ${draft.amountPkr} rupees, paid in ${draft.method}. Confirm?`);
-        } else {
-          setState('filling_form');
-          speak('Opening expenses page. Please state the expense category and amount.');
-        }
-        return;
+        if (parsed.paidPaisa && parsed.paidPaisa > 0) next.cashPaidPkr = parsed.paidPaisa / 100;
+        if (parsed.paymentMethod === 'credit') next.creditExplicit = true;
+        if (parsed.paymentMethod === 'cash') next.cashExplicit = true;
+        updateSaleDraftPrompt(next);
+        return 'continue';
       }
 
-      // 11. Today's Sales / Profit / Reports Queries
-      if (/\b(today'?s?\s+(total\s+)?sales|aaj\s+ki\s+sale)\b/i.test(cmd)) {
-        const d = await fetch('/api/dashboard').then((r) => r.json());
-        const todaySales = Number(d.kpis?.todaySales ?? 0);
-        router.push(`/sales`);
-        speak(`Today's total sales are ${Math.round(todaySales / 100)} rupees.`);
-        setState('waiting_for_wake_word');
-        return;
-      }
-      if (/\b(today'?s?\s+expenses)\b/i.test(cmd)) {
-        const today = todayISO();
-        const ex = await fetch(`/api/finance/expenses?startDate=${today}&endDate=${today}`).then((r) => r.json());
-        const sum = (ex.rows || []).reduce((s: number, r: { amount_paisa: number }) => s + Number(r.amount_paisa || 0), 0);
-        router.push('/finance/expenses');
-        speak(`Today's total expenses are ${Math.round(sum / 100)} rupees across ${(ex.rows || []).length} entries.`);
-        setState('waiting_for_wake_word');
-        return;
-      }
-      if (/\b(total\s+profit|profit\s+this\s+month|net\s+profit)\b/i.test(cmd)) {
-        const d = await fetch('/api/dashboard').then((r) => r.json());
-        const net = Number(d.kpis?.netProfit ?? 0);
-        router.push('/reports');
-        speak(`Net profit for this month is ${Math.round(net / 100)} rupees.`);
-        setState('waiting_for_wake_word');
-        return;
-      }
-
-      // 12. Purchase Workflow
+      // 16. Purchase Workflow
       if (/\b(purchase|khareed|buy)\b/i.test(cmd)) {
-        router.push('/purchases/new');
+        await navigateAndWait('/purchases/new', 'New Purchase');
         const parsed = parseVoiceCommand(cmd, {
           customers: catalogRef.current.customers,
           vendors: catalogRef.current.vendors,
@@ -1139,120 +1280,158 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         };
         purchaseDraftRef.current = draft;
         setActiveWorkflow('purchase');
+        setCurrentTask('Create Purchase');
         const total = draft.items.reduce((s, it) => s + Math.round(it.qty * it.ratePaisa), 0);
-        setPendingPreview({
-          title: 'Purchase Preview',
-          lines: [
-            { label: 'Vendor', value: draft.vendorName || '(Missing)' },
-            ...draft.items.map((it) => ({ label: `${it.name} (${it.qty} ${it.unitName})`, value: formatPKR(Math.round(it.qty * it.ratePaisa)) })),
-            { label: 'Total', value: formatPKR(total) },
-          ],
-        });
         if (draft.vendorId && draft.items.length > 0 && total > 0) {
+          setPendingPreview({
+            title: 'Purchase Preview',
+            lines: [
+              { label: 'Vendor', value: draft.vendorName },
+              { label: 'Total', value: formatPKR(total) },
+            ],
+          });
           setState('waiting_for_confirmation');
           speak(`Purchase from ${draft.vendorName}, total ${Math.round(total / 100)} rupees. Confirm purchase?`);
-        } else {
-          setState('filling_form');
-          speak(draft.vendorId ? `Vendor ${draft.vendorName} selected. Please say product, quantity, and price.` : 'Opening New Purchase. Which vendor?');
+          return 'stop_queue';
         }
-        return;
+        setState('filling_form');
+        speak('New purchase form is open. Please specify vendor, item, quantity, and price.');
+        return 'continue';
       }
 
-      // 13. Start or Execute Sale Workflow
-      if (/\b(make\s+a\s+sale|new\s+sale|sell|sale\s+karo|sale\s+banao|invoice\s+create)\b/i.test(cmd)) {
-        router.push('/pos');
-        const parsed = parseVoiceCommand(cmd, {
-          customers: catalogRef.current.customers,
-          vendors: catalogRef.current.vendors,
-          items: catalogRef.current.items,
-        });
-        const draft: SaleWorkflowDraft = {
-          draftId: `voice-sale-${Date.now()}`,
-          customerId: parsed.customerMatch?.id ?? null,
-          customerName: parsed.customerMatch?.name ?? '',
-          items: parsed.items
-            .filter((i) => i.itemMatch)
-            .map((i) => ({
-              itemId: i.itemMatch!.id,
-              name: i.itemMatch!.name,
-              unitName: i.unit || i.itemMatch!.unitName || 'Piece',
-              qty: i.quantity || 1,
-              ratePaisa: i.ratePaisa ?? i.itemMatch!.ratePaisa ?? 0,
-            })),
-          discountPkr: parsed.discountPaisa / 100,
-          freightPkr: parsed.freightPaisa / 100,
-          cashPaidPkr: parsed.paidPaisa && parsed.paymentMethod !== 'bank' ? parsed.paidPaisa / 100 : 0,
-          bankPaidPkr: parsed.paidPaisa && parsed.paymentMethod === 'bank' ? parsed.paidPaisa / 100 : 0,
-          creditExplicit: parsed.paymentMethod === 'credit',
-          cashExplicit: parsed.paymentMethod === 'cash',
-        };
-        updateSaleDraftPrompt(draft);
-        return;
-      }
-
-      // 14. Inventory Queries
-      if (/\bstock\s+of\b/i.test(cmd)) {
-        const matches = findMatchesForQuery(cmd, catalogRef.current.items, 'sale');
-        if (matches.length > 0) {
-          const it = matches[0];
-          const qty = ((it.currentStockMilli ?? 0) / 1000).toFixed(2);
-          router.push(`/items/${it.id}/ledger`);
-          speak(`${it.name} current stock is ${qty} ${it.unitName || 'units'}.`);
-          setState('waiting_for_wake_word');
-          return;
-        }
-      }
-
-      // 15. Direct Page Navigation
+      // 17. Direct Page Navigation (English, Roman Urdu, Mixed)
       const nav = matchDirectNavigation(cmd);
       if (nav) {
-        setState('navigating');
-        setCurrentAction(`Opening ${nav.label}`);
-        router.push(nav.path);
-        speak(`Opening ${nav.label}.`);
-        setState('waiting_for_wake_word');
-        return;
+        await navigateAndWait(nav.path, nav.label);
+        setLastSuccessOp(`Opened ${nav.label}`);
+        if (!hasMoreClauses) speak(`${nav.label} page is open.`);
+        setState(idleReadyState());
+        return 'continue';
       }
 
-      // 16. Fallback Search
+      // 18. Search fallback
       const searchM = cmd.match(/\b(?:search|find)\s+(.+)$/i);
       if (searchM) {
         const q = searchM[1].trim();
-        router.push(`/search?q=${encodeURIComponent(q)}`);
+        await navigateAndWait(`/search?q=${encodeURIComponent(q)}`, `Search "${q}"`);
         speak(`Searching for ${q}.`);
-        setState('waiting_for_wake_word');
-        return;
+        setState(idleReadyState());
+        return 'continue';
       }
 
-      // Unrecognized — never pretend to understand
-      setState('waiting_for_wake_word');
+      setState(idleReadyState());
       setCurrentAction('Command not recognized');
-      speak('I could not clearly understand that command. Please repeat clearly or say System, help.');
+      speak('I did not clearly understand that command. Please repeat or say Help.');
+      return 'stop_queue';
     },
-    [appendHistory, commitActiveWorkflow, loadCatalog, pathname, resetWorkflow, router, speak, updateCustomerDraftPrompt, updateSaleDraftPrompt]
+    [commitActiveWorkflow, idleReadyState, navigateAndWait, resetWorkflow, router, speak, syncCustomerDraftAndPrompt, syncVendorDraftAndPrompt, updateSaleDraftPrompt]
   );
 
-  const handleCommandRef = useRef(handleCommandText);
+  const processCommandPipeline = useCallback(
+    async (rawInput: string, bypassWakeWord = false) => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) return;
+
+      setErrorMessage(null);
+      setTranscript(trimmed);
+      setFinalTranscript((prev) => (prev ? `${prev} ${trimmed}` : trimmed));
+      appendHistory('user', trimmed);
+
+      let cmdText = trimmed;
+      const isActive = conversationActiveRef.current || workflowRef.current !== 'none';
+
+      if (!bypassWakeWord && !isActive) {
+        const wake = detectWakeWord(trimmed);
+        if (!wake.detected) {
+          return;
+        }
+        conversationActiveRef.current = true;
+        setConversationActive(true);
+        setState('wake_word_detected');
+        setCurrentTask('Continuous Conversation');
+        setCurrentAction('Wake word "SYSTEM" detected');
+        if (!wake.commandAfterWakeWord) {
+          setState('listening_for_command');
+          speak('Yes, I am listening.');
+          return;
+        }
+        cmdText = wake.commandAfterWakeWord;
+      } else {
+        if (!conversationActiveRef.current) {
+          conversationActiveRef.current = true;
+          setConversationActive(true);
+        }
+        const wake = detectWakeWord(trimmed);
+        if (wake.detected && wake.commandAfterWakeWord) {
+          cmdText = wake.commandAfterWakeWord;
+        }
+      }
+
+      if (catalogRef.current.items.length === 0 && catalogRef.current.customers.length === 0) {
+        await loadCatalog();
+      }
+
+      setState('processing_command');
+
+      // Split into ordered sequential clauses
+      const clauses = splitSequentialCommands(cmdText);
+      const queue: QueuedAction[] = clauses.map((c, idx) => ({
+        id: `act-${Date.now()}-${idx}`,
+        rawClause: c,
+        intent: c.slice(0, 40),
+        status: 'pending',
+      }));
+      setActionQueue(queue);
+
+      for (let i = 0; i < queue.length; i++) {
+        queue[i].status = 'running';
+        setActionQueue([...queue]);
+
+        const outcome = await executeSingleClause(queue[i].rawClause, i < queue.length - 1);
+
+        if (outcome === 'wait_discard') {
+          queue[i].status = 'waiting_for_user';
+          pendingAfterDiscardRef.current = clauses.slice(i + 1);
+          setActionQueue([...queue]);
+          return;
+        }
+        if (outcome === 'stop_queue') {
+          queue[i].status = workflowRef.current !== 'none' ? 'waiting_for_user' : 'completed';
+          for (let j = i + 1; j < queue.length; j++) queue[j].status = 'cancelled';
+          setActionQueue([...queue]);
+          return;
+        }
+        queue[i].status = 'completed';
+        setActionQueue([...queue]);
+      }
+
+      if (!isAssistantSpeaking && stateRef.current !== 'waiting_for_confirmation' && stateRef.current !== 'filling_form') {
+        setState(idleReadyState());
+      }
+    },
+    [appendHistory, executeSingleClause, idleReadyState, isAssistantSpeaking, loadCatalog, speak]
+  );
+
+  const pipelineRef = useRef(processCommandPipeline);
   useEffect(() => {
-    handleCommandRef.current = handleCommandText;
-  }, [handleCommandText]);
+    pipelineRef.current = processCommandPipeline;
+  }, [processCommandPipeline]);
 
   const startOfflineRecorder = useCallback(async () => {
     setErrorMessage(null);
     setState('initializing');
-    setCurrentAction('Checking local Whisper engine & microphone…');
+    setCurrentAction('Starting continuous offline microphone…');
 
     try {
       const statusRes = await fetch('/api/voice/transcribe').then((r) => (r.ok ? r.json() : null));
       if (statusRes) setEngineStatus(statusRes);
       if (statusRes && !statusRes.available) {
+        recordError('Local Whisper model is not ready. Use manual command input below.');
         setState('error');
-        setErrorMessage('Local Whisper model is not ready yet. Use manual text command input below.');
-        setCurrentAction('Local STT model missing');
         return;
       }
     } catch {
-      // proceed to mic check
+      // proceed
     }
 
     if (!recorderRef.current) {
@@ -1260,50 +1439,80 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         onLevel: (lvl, speaking) => {
           setMicLevel(lvl);
           setIsSpeakingAudio(speaking);
+          if (speaking && (stateRef.current === 'waiting_for_next_command' || stateRef.current === 'waiting_for_wake_word')) {
+            setState('capturing_command');
+          }
         },
         onStateChange: (active) => {
           setMicRunning(active);
-          if (active && stateRef.current === 'initializing') {
-            setState('waiting_for_wake_word');
-            setCurrentAction('Ready — listening for wake word "SYSTEM"');
+          if (active) {
+            recoveryAttemptsRef.current = 0;
+            setState(idleReadyState());
+            setCurrentAction(
+              conversationActiveRef.current
+                ? 'Active conversation — speak your next command'
+                : 'Ready — say "SYSTEM" to activate'
+            );
           }
         },
-        onError: (_code, msg) => {
-          setErrorMessage(msg);
-          setState('error');
-          setCurrentAction('Microphone unavailable');
-        },
-        onUtteranceReady: async (wavBlob) => {
-          try {
-            const fd = new FormData();
-            fd.append('audio', wavBlob, 'utterance.wav');
-            fd.append('language', prefsRef.current.language);
-            const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              throw new Error(err.error || 'Local transcription failed');
-            }
-            const data = (await res.json()) as { text?: string };
-            const spoken = (data.text || '').trim();
-            if (spoken) {
-              await handleCommandRef.current(spoken, false);
-            }
-          } catch (err: unknown) {
-            setErrorMessage((err as Error).message);
+        onError: (code, msg) => {
+          recordError(msg);
+          setRestartCount((c) => c + 1);
+          if ((code === 'track-ended' || code === 'audio-capture') && prefsRef.current.enabled && recoveryAttemptsRef.current < 3) {
+            recoveryAttemptsRef.current += 1;
+            setState('recovering');
+            setCurrentAction(`Recovering microphone session (${recoveryAttemptsRef.current}/3)…`);
+            setTimeout(() => {
+              if (prefsRef.current.enabled) {
+                recorderRef.current?.stop();
+                recorderRef.current?.start();
+              }
+            }, 900);
+          } else {
             setState('error');
           }
+        },
+        onUtteranceReady: (wavBlob) => {
+          // Serialize utterance transcription & execution cleanly in FIFO order without blocking mic
+          utteranceChainRef.current = utteranceChainRef.current.then(async () => {
+            try {
+              const fd = new FormData();
+              fd.append('audio', wavBlob, 'utterance.wav');
+              fd.append('language', prefsRef.current.language);
+              const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || 'Local transcription failed');
+              }
+              const data = (await res.json()) as { text?: string };
+              const spoken = (data.text || '').trim();
+              if (spoken) {
+                await pipelineRef.current(spoken, false);
+              } else {
+                setState(idleReadyState());
+              }
+            } catch (err: unknown) {
+              recordError((err as Error).message);
+              // Recover cleanly back to listening — never kill the active session on one bad segment!
+              setState(idleReadyState());
+            }
+          });
         },
       });
     }
 
     const started = await recorderRef.current.start();
     if (started) {
-      setState('waiting_for_wake_word');
-      setCurrentAction('Ready — say "SYSTEM" followed by your command');
+      setState(idleReadyState());
+      setCurrentAction(
+        conversationActiveRef.current
+          ? 'Active conversation — speak your next command'
+          : 'Ready — say "SYSTEM" followed by your command'
+      );
     }
-  }, []);
+  }, [idleReadyState, recordError]);
 
-  // Initialize ONCE on mount & keep alive across navigation
+  // Mount ONCE across the entire application lifetime
   useEffect(() => {
     let saved: VoicePrefs = { enabled: true, ttsEnabled: true, language: 'en' };
     try {
@@ -1325,6 +1534,7 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     }
 
     return () => {
+      if (ttsWatchdogRef.current) clearTimeout(ttsWatchdogRef.current);
       recorderRef.current?.stop();
       SpeechSynthesisService.stop();
     };
@@ -1334,18 +1544,27 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     enabled: prefs.enabled,
     ttsEnabled: prefs.ttsEnabled,
     language: prefs.language,
+    conversationActive,
     state,
     micRunning,
     micLevel,
     isSpeakingAudio,
+    isAssistantSpeaking,
     transcript,
+    finalTranscript,
     interpretedCommand,
     currentPage: pathname,
+    currentForm,
+    currentTask,
     currentAction,
     missingInfo,
     assistantReply,
     errorMessage,
+    errorLog,
+    restartCount,
+    lastSuccessOp,
     activeWorkflow,
+    actionQueue,
     clarifyOptions,
     pendingPreview,
     engineStatus,
@@ -1357,8 +1576,11 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       await startOfflineRecorder();
     },
     disableVoice: () => {
+      conversationActiveRef.current = false;
+      setConversationActive(false);
       recorderRef.current?.stop();
       SpeechSynthesisService.stop();
+      releaseTtsMute();
       setMicRunning(false);
       setState('disabled');
       setCurrentAction('Voice control disabled');
@@ -1370,7 +1592,7 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       recorderRef.current?.stop();
       setMicRunning(false);
       setState('paused');
-      setCurrentAction('Listening paused');
+      setCurrentAction('Listening paused (session preserved)');
     },
     resumeListening: async () => {
       await startOfflineRecorder();
@@ -1380,8 +1602,15 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     },
     clearTranscript: () => {
       setTranscript('');
+      setFinalTranscript('');
       setInterpretedCommand('');
       setErrorMessage(null);
+    },
+    clearConversation: () => {
+      setHistory([]);
+      setTranscript('');
+      setFinalTranscript('');
+      resetWorkflow(idleReadyState());
     },
     setLanguage: (language) => {
       const next = { ...prefsRef.current, language };
@@ -1389,19 +1618,28 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(next));
     },
     setTtsEnabled: (ttsEnabled) => {
-      if (!ttsEnabled) SpeechSynthesisService.stop();
+      if (!ttsEnabled) {
+        SpeechSynthesisService.stop();
+        releaseTtsMute();
+      }
       const next = { ...prefsRef.current, ttsEnabled };
       setPrefs(next);
       localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(next));
     },
     submitCommand: async (text, bypassWakeWord = true) => {
-      await handleCommandRef.current(text, bypassWakeWord);
+      await pipelineRef.current(text, bypassWakeWord);
     },
     confirmPending: async () => {
-      await commitActiveWorkflow();
+      if (workflowRef.current === 'discard_confirm') {
+        await pipelineRef.current('yes discard', true);
+      } else {
+        await commitActiveWorkflow();
+      }
     },
     cancelPending: () => {
-      resetWorkflow('waiting_for_wake_word');
+      dispatchVoiceUIAction({ type: 'customers:cancel_form' });
+      dispatchVoiceUIAction({ type: 'vendors:cancel_form' });
+      resetWorkflow(idleReadyState());
       setCurrentAction('Cancelled');
     },
   };
