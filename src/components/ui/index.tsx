@@ -281,7 +281,7 @@ export function Modal({ open, onClose, title, children, size = 'md', actions }: 
           <h3 className="font-semibold text-base" style={{ color: 'var(--navy)' }}>{title}</h3>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-4">{children}</div>
+        <div data-voice-modal-body="true" className="flex-1 overflow-y-auto px-6 py-4">{children}</div>
         {actions && (
           <div className="flex justify-end gap-2 px-6 py-4 border-t" style={{ borderColor: 'var(--border)' }}>
             {actions}

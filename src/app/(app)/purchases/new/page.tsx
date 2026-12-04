@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { Plus, Trash2, CheckCircle2 } from 'lucide-react';
 import { PageHeader, Button, Input, Toast } from '@/components/ui';
 import { formatPKR, toPaisa, fromPaisa, toMilliQty, calcLineTotalPaisa, todayISO } from '@/lib/utils/money';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export default function NewPurchasePage() {
   const router = useRouter();
@@ -39,6 +40,34 @@ export default function NewPurchasePage() {
       if (a.bankAccounts?.[0]) setBankAccId(a.bankAccounts[0].id);
     });
   }, []);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'purchases:set_vendor') {
+        setVendorId(action.vendorId);
+      } else if (action.type === 'purchases:add_item') {
+        const found = items.find((i) => i.id === action.itemId);
+        setLines((prev) => {
+          const withoutEmpty = prev.filter((r) => r.itemId !== '');
+          const idx = withoutEmpty.findIndex((r) => r.itemId === action.itemId);
+          if (idx >= 0) {
+            const next = [...withoutEmpty];
+            next[idx] = { ...next[idx], qty: action.qty, ratePkr: action.ratePkr ?? next[idx].ratePkr };
+            return next;
+          }
+          return [
+            ...withoutEmpty,
+            {
+              itemId: action.itemId,
+              qty: action.qty,
+              ratePkr: action.ratePkr ?? (found ? fromPaisa(found.purchase_price_paisa) : 0),
+              discountPkr: 0,
+            },
+          ];
+        });
+      }
+    });
+  }, [items]);
 
   const subtotalPaisa = lines.reduce((sum, l) => {
     if (!l.itemId) return sum;

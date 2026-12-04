@@ -5,6 +5,7 @@ import { PageHeader, Button, Table, Tr, Td, DateFilter, Badge, Toast } from '@/c
 import { formatPKR, normalizePKPhone } from '@/lib/utils/money';
 import { exportTableToPDF, exportTableToExcel, generateDocumentPNG } from '@/lib/export/exports';
 import { openA4TablePrintWindow } from '@/components/print/A4PrintUtils';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 interface LedgerTx {
   id: number; tx_no: string; tx_date: string; tx_type: string;
@@ -67,6 +68,25 @@ export function PartyLedgerView({ partyType, partyId }: { partyType: 'customer' 
   const waText = party
     ? `*${partyType === 'customer' ? 'Customer' : 'Vendor'} Ledger Summary*\nName: ${party.name}\nTotal Debit: ${formatPKR(summary.total_debit_paisa || 0)}\nTotal Credit: ${formatPKR(summary.total_credit_paisa || 0)}\nCurrent Balance: ${formatPKR(Math.abs(currentBal))} (${statusLabel})`
     : '';
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'party_ledger:print') {
+        openA4TablePrintWindow({
+          companyName: 'Business ERP',
+          title: `${partyType === 'customer' ? 'Customer' : 'Vendor'} Ledger: ${party?.name || ''}`,
+          subtitle: startDate || endDate ? `${startDate || 'Start'} to ${endDate || 'Today'}` : 'Complete Statement',
+          headers,
+          rows: exportRows,
+          summaryLines: [
+            { label: 'Total Debit', value: formatPKR(summary.total_debit_paisa || 0) },
+            { label: 'Total Credit', value: formatPKR(summary.total_credit_paisa || 0) },
+            { label: `Current Balance (${statusLabel})`, value: formatPKR(Math.abs(currentBal)) },
+          ],
+        });
+      }
+    });
+  }, [currentBal, endDate, exportRows, headers, party?.name, partyType, startDate, statusLabel, summary]);
 
   return (
     <div>

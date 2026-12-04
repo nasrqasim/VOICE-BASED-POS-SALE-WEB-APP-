@@ -7,6 +7,7 @@ import {
 import { Button, Input, Modal, Toast, Badge } from '@/components/ui';
 import { ThermalPromptModal, type PrintableSale, type PrintCompany } from '@/components/print/ThermalReceiptModal';
 import { formatPKR, formatQty, toPaisa, fromPaisa, toMilliQty, fromMilliQty, calcLineTotalPaisa, todayISO, normalizePKPhone } from '@/lib/utils/money';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 interface ItemRow {
   id: number; sku: string; name: string; category_id: number | null; category_name: string | null;
@@ -89,6 +90,52 @@ export default function ManualPOSPage() {
   }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'pos:set_customer') {
+        setSelectedCustomerId(action.customerId);
+      } else if (action.type === 'pos:add_item') {
+        const it = items.find((i) => i.id === action.itemId);
+        if (!it) return;
+        setCart((prev) => {
+          const idx = prev.findIndex((c) => c.itemId === it.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = {
+              ...next[idx],
+              qty: action.qty,
+              ratePkr: action.ratePkr ?? next[idx].ratePkr,
+            };
+            return next;
+          }
+          return [
+            ...prev,
+            {
+              itemId: it.id,
+              name: it.name,
+              unitName: it.unit_name,
+              qty: action.qty,
+              ratePkr: action.ratePkr ?? fromPaisa(it.sale_price_paisa),
+              discountPkr: 0,
+              maxStock: fromMilliQty(it.current_stock_milli),
+            },
+          ];
+        });
+      } else if (action.type === 'pos:set_payment') {
+        if (action.credit) {
+          setCashPaidPkr(0);
+          setBankPaidPkr(0);
+          setAdvanceAppliedPkr(0);
+        } else {
+          if (action.cashPaidPkr !== undefined) setCashPaidPkr(action.cashPaidPkr);
+          if (action.bankPaidPkr !== undefined) setBankPaidPkr(action.bankPaidPkr);
+        }
+      } else if (action.type === 'pos:clear_cart') {
+        setCart([]);
+      }
+    });
+  }, [items]);
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
   const customerAdvancePkr = selectedCustomer && selectedCustomer.balance_paisa < 0 ? fromPaisa(Math.abs(selectedCustomer.balance_paisa)) : 0;

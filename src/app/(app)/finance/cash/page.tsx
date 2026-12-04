@@ -5,6 +5,7 @@ import { PageHeader, Button, Table, Tr, Td, Badge } from '@/components/ui';
 import { formatPKR } from '@/lib/utils/money';
 import { openA4TablePrintWindow } from '@/components/print/A4PrintUtils';
 import { exportTableToPDF, exportTableToExcel } from '@/lib/export/exports';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export default function CashManagementPage() {
   const [accounts, setAccounts] = useState<Array<{ id: number; name: string; opening_balance_paisa: number; total_in_paisa: number; total_out_paisa: number; balance_paisa: number }>>([]);
@@ -27,6 +28,14 @@ export default function CashManagementPage() {
     l.description, l.direction === 'in' ? formatPKR(l.amount_paisa) : '—',
     l.direction === 'out' ? formatPKR(l.amount_paisa) : '—', formatPKR(l.running_balance_paisa),
   ]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'cash:print_book') {
+        openA4TablePrintWindow({ companyName: 'Business ERP', title: 'Cash Ledger', headers, rows: exportRows });
+      }
+    });
+  }, [exportRows, headers]);
 
   return (
     <div>

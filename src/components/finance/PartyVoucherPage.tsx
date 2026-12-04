@@ -4,6 +4,7 @@ import { CheckCircle2, Printer } from 'lucide-react';
 import { PageHeader, Button, Input, Table, Tr, Td, Badge, Toast } from '@/components/ui';
 import { formatPKR, toPaisa, todayISO } from '@/lib/utils/money';
 import { openA4TablePrintWindow } from '@/components/print/A4PrintUtils';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export function PartyVoucherPage({
   mode,
@@ -51,6 +52,24 @@ export function PartyVoucherPage({
   }, [mode, isBank, accountId]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    const onRefresh = () => load();
+    window.addEventListener('erp-voice-refresh', onRefresh);
+    return () => window.removeEventListener('erp-voice-refresh', onRefresh);
+  }, [load]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'vouchers:fill_form') {
+        if (action.fields.partyType) setPartyType(action.fields.partyType);
+        if (action.fields.partyId !== undefined) setPartyId(action.fields.partyId);
+        if (action.fields.accountId !== undefined) setAccountId(action.fields.accountId);
+        if (action.fields.amountPkr !== undefined) setAmountPkr(action.fields.amountPkr);
+        if (action.fields.remarks !== undefined) setRemarks(action.fields.remarks);
+      }
+    });
+  }, []);
 
   async function handleSubmit() {
     if (!partyId || !accountId || amountPkr <= 0) {

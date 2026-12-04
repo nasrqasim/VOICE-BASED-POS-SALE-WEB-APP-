@@ -376,7 +376,7 @@ function AppShellInner({ user, children }: AppShellProps) {
         )}
 
         {/* Page content */}
-        <main className="flex-1 overflow-y-auto">{children}</main>
+        <main data-voice-main="true" className="flex-1 overflow-y-auto">{children}</main>
 
         {/* Persistent Offline Global Voice Assistant */}
         <GlobalVoiceBar />

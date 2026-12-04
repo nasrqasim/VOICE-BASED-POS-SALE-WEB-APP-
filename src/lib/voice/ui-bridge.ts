@@ -16,6 +16,8 @@ export type VoiceUIAction =
   | { type: 'vendors:cancel_form' }
   | { type: 'vendors:search'; query: string }
   | { type: 'items:open_add' }
+  | { type: 'items:fill_form'; fields: { name?: string; unitName?: string; purchasePricePkr?: number; salePricePkr?: number; openingStock?: number; minStockAlert?: number } }
+  | { type: 'items:save_form' }
   | { type: 'items:filter_low_stock'; enabled: boolean }
   | { type: 'items:search'; query: string }
   | { type: 'pos:set_customer'; customerId: number }
@@ -32,6 +34,12 @@ export type VoiceUIAction =
   | { type: 'reports:select_tab'; tab: 'pnl' | 'sales' | 'purchases' | 'stock' | 'receivables' | 'payables' | 'cash_flow' | 'journal' }
   | { type: 'reports:print_report' }
   | { type: 'reports:export_excel' }
+  | { type: 'party_ledger:print' }
+  | { type: 'vouchers:fill_form'; fields: { partyId?: number; partyType?: 'customer' | 'vendor'; accountId?: number; amountPkr?: number; remarks?: string } }
+  | { type: 'vouchers:save_form' }
+  | { type: 'staff:open_add' }
+  | { type: 'categories:open_add' }
+  | { type: 'cash:print_book' }
   | { type: 'print_invoice' };
 
 const EVENT_NAME = 'erp-voice-action';

@@ -212,16 +212,50 @@ export function detectGlobalControl(rawText: string): GlobalControlAction | null
   return null;
 }
 
+/**
+ * Normalizes common offline ASR phonetic spellings in Roman Urdu & mixed speech
+ * BEFORE splitting sequential clauses or matching intents.
+ * Never alters proper names unless matching known Roman Urdu connector/UI terms.
+ */
+export function normalizeRomanUrduPhonetics(rawText: string): string {
+  return rawText
+    .replace(/\b(?:gskonam|gskonaam|jiskanaam|jis\s+ka\s+naam|jiska\s+nam)\b/gi, 'jiska naam')
+    .replace(/\b(?:of|up)\s+(?=(?:neeche|niche|doosra|dusra|confirm|save)\b)/gi, 'ab ')
+    .replace(/\b(?:neche|niche)\b/gi, 'neeche')
+    .replace(/\b(?:dusra|doosri)\b/gi, 'doosra')
+    .replace(/\b(?:ooper|upper)\s+scroll\b/gi, 'upar scroll')
+    .replace(/\bper\s+(?=(?:jao|chalo|click)\b)/gi, 'par ')
+    .replace(/\bpr\s+(?=(?:jao|chalo|click)\b)/gi, 'par ')
+    .replace(/\bor\s+(?=(?:vendors?|customers?|sales?|purchases?|expenses?|inventory|reports?|dashboard|open|go|add|create|click|save)\b)/gi, 'aur ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function detectScrollCommand(rawText: string): 'down' | 'up' | 'top' | 'bottom' | null {
+  const norm = normalizeRomanUrduPhonetics(rawText).toLowerCase();
+  if (/\b(scroll\s+down|neeche\s+scroll|scroll\s+neeche|scroll\s+to\s+bottom|neeche\s+jao)\b/.test(norm)) return 'down';
+  if (/\b(scroll\s+up|upar\s+scroll|scroll\s+upar|upar\s+jao)\b/.test(norm)) return 'up';
+  if (/\b(scroll\s+to\s+top|top\s+par\s+jao)\b/.test(norm)) return 'top';
+  return null;
+}
+
+export function detectFormReviewCommand(rawText: string): boolean {
+  const norm = normalizeRomanUrduPhonetics(rawText).toLowerCase();
+  return /\b(form\s+check\s+karo|check\s+(?:the\s+)?form|review\s+(?:the\s+)?(?:complete\s+)?(?:customer|vendor|sale|purchase|expense)?\s*form|form\s+dikhao)\b/.test(
+    norm
+  );
+}
+
 export function isExplicitConfirmation(rawText: string): boolean {
-  const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
-  return /^(confirm|yes|yes\s+save|yes\s+save\s+it|yes\s+confirm|yes\s+discard|discard|discard\s+it|save|save\s+it|save\s+this|confirm\s+sale|confirm\s+purchase|confirm\s+saving|save\s+this\s+transaction|haan|ji\s+haan|haan\s+save|confirm\s+karo|save\s+karo|محفوظ\s+کریں)$/.test(
+  const lower = normalizeRomanUrduPhonetics(rawText).toLowerCase().replace(/[.,!?۔]/g, '').trim();
+  return /^(confirm|yes|yes\s+save|yes\s+save\s+it|yes\s+confirm|yes\s+confirm\s+and\s+save|confirm\s+and\s+save|ab\s+confirm\s+and\s+save\s+kar\s+do|confirm\s+and\s+save\s+kar\s+do|confirm\s+and\s+save\s+this\s+(?:customer|vendor|sale|purchase|expense)|yes\s+discard|discard|discard\s+it|save|save\s+it|save\s+this|confirm\s+sale|confirm\s+purchase|confirm\s+saving|save\s+this\s+transaction|haan|ji\s+haan|haan\s+save|confirm\s+karo|save\s+karo|محفوظ\s+کریں)$/.test(
     lower
   );
 }
 
 export function isExplicitRejection(rawText: string): boolean {
   const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
-  return /^(no|no\s+cancel|cancel|cancel\s+it|keep\s+it|nahi|nahin|mat\s+karo|abort)$/.test(lower);
+  return /^(no|no\s+cancel|no\s+keep\s+it|cancel|cancel\s+it|keep\s+it|nahi|nahin|mat\s+karo|abort)$/.test(lower);
 }
 
 /**
@@ -232,12 +266,12 @@ const CLAUSE_START_VERBS =
   /^(?:and\s+)?(?:then\s+)?(?:now\s+)?(?:phir\s+)?(?:aur\s+)?(?:open\b|go\s+to\b|return\s+to\b|navigate\b|click\b|press\b|tap\b|create\b|add\b|make\b|start\b|enter\b|set\b|put\b|save\b|confirm\b|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|filter\b|export\b|clear\b|repeat\b|pause\b|resume\b|prepare\b|customer\s+save\b|vendor\s+save\b|expense\s+save\b|is\s+form\b|customers?\s+(?:page|kholo)|vendors?\s+(?:page|wale|kholo)|sales?\s+(?:page|kholo)|purchases?\s+(?:page|kholo)|expenses?\s+(?:page|wale|kholo)|dashboard\b)/i;
 
 export function splitSequentialCommands(rawText: string): string[] {
-  const trimmed = rawText.trim();
+  const trimmed = normalizeRomanUrduPhonetics(rawText);
   if (!trimmed) return [];
 
   // First split explicit strong sequence boundaries without matching inside words like "address"
   const roughParts = trimmed
-    .split(/\s*(?:\band\s+then\b|\baur\s+phir\b|\bthen\b|\bphir\b|;)\s*|(?:\s*,\s*|\s+\band\b\s+|\s+\baur\b\s+)(?=(?:open\b|go\s+to\b|return\s+to\b|click\b|press\b|create\b|add\b|make\b|save\b|confirm\b|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|enter\s+(?:the\s+)?(?:name|phone|address)\b|prepare\b|now\s+|customer\s+save\b|vendor\s+save\b|customers?\s+page\b|vendors?\s+page\b|sales?\s+page\b|expense\s+page\b|dashboard\b))/i)
+    .split(/\s*(?:\band\s+then\b|\baur\s+phir\b|\bthen\b|\bphir\b|;)\s*|(?:\s*,\s*|\s+\band\b\s+|\s+\baur\b\s+)(?=(?:open\b|go\s+to\b|return\s+to\b|click\b|press\b|create\b|add\b|make\b|save\b|confirm\b|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|enter\s+(?:the\s+)?(?:name|phone|address)\b|prepare\b|now\s+|ab\s+|scroll\b|neeche\s+scroll\b|upar\s+scroll\b|customer\s+save\b|vendor\s+save\b|customers?\s+page\b|vendors?\s+page\b|sales?\s+page\b|expense\s+page\b|dashboard\b))/i)
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -544,7 +578,7 @@ export function extractPhonePK(text: string): string {
 }
 
 export function extractCustomerFields(rawText: string, existing?: CustomerCreateDraft): CustomerCreateDraft {
-  const norm = normalizeSpokenText(rawText);
+  const norm = normalizeSpokenText(normalizeRomanUrduPhonetics(rawText));
   const lower = norm.toLowerCase();
 
   let name = existing?.name || '';
@@ -556,10 +590,15 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
   const detectedPhone = extractPhonePK(norm);
   if (detectedPhone) phone = detectedPhone;
 
+  // Handle "phone nahi hai" / "address nahi hai" explicitly without modifying name
+  if (/\b(?:email|phone|address)\s+(?:nahi\s+hai|nahin\s+hai|not\s+available|none)\b/i.test(lower)) {
+    return { name, phone, address, openingBalancePkr, openingBalanceType };
+  }
+
   // Name extraction:
-  // "name Nasr", "customer name Ali Raza", "named Nasr", "ka naam Nasr rakho", "naam Nasr enter karo"
+  // "name Nasr", "customer name Ali Raza", "named Nasr", "jiska naam Nasr hoga", "ka naam Nasr rakho", "naam Nasr enter karo"
   const namePatterns = [
-    /(?:customer\s+named|customer\s+name|named|name\s+is|name|ka\s+naam|naam)\s+([A-Za-z\u0600-\u06FF]+(?:\s+[A-Za-z\u0600-\u06FF]+){0,2}?)(?=\s*(?:,|phone|number|address|opening|debit|credit|balance|rakho|enter|karo|save|$))/i,
+    /(?:jiska\s+naam|customer\s+named|customer\s+name|vendor\s+named|vendor\s+name|named|name\s+is|name|ka\s+naam|naam)\s+([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|phone|number|address|opening|debit|credit|balance|hoga|hai|rakho|enter|karo|save|$))/i,
   ];
   let matchedName = '';
   for (const re of namePatterns) {
@@ -570,15 +609,21 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
     }
   }
   if (matchedName) {
-    name = matchedName.replace(/\b(is|hai|rakho|enter|karo)\b$/i, '').trim();
+    name = matchedName.replace(/\b(is|hai|hoga|rakho|enter|karo)\b$/i, '').trim();
   } else if (!name) {
-    const leadMatch = norm.match(
-      /^([A-Za-z\u0600-\u06FF]+(?:\s+[A-Za-z\u0600-\u06FF]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\baddress\b|\bopening\b|$))/i
+    const strippedForLead = norm
+      .replace(
+        /^\s*(?:ek\s+)?(?:naya\s+)?(?:create|add|new|open|make)\s+(?:a\s+|an\s+|another\s+|new\s+)?(?:customer|vendor|supplier)\b[\s,]*/i,
+        ''
+      )
+      .trim();
+    const leadMatch = strippedForLead.match(
+      /^([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\baddress\b|\bopening\b|$))/i
     );
     const candidate = leadMatch?.[1]?.trim() || '';
     const ignoreWords =
-      /^(create|new|another|customer|vendor|add|make|open|enter|his|her|the|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|address)$/i;
-    if (candidate && !ignoreWords.test(candidate) && !/^\d+$/.test(candidate)) {
+      /^(create|new|another|doosra|customer|vendor|supplier|add|make|open|enter|his|her|the|a|an|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|address|email|ek|naya)$/i;
+    if (candidate && !ignoreWords.test(candidate) && !/\b(?:customer|vendor|supplier)\b/i.test(candidate) && !/^\d+$/.test(candidate)) {
       name = candidate;
     }
   }

@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { Plus, Wallet } from 'lucide-react';
 import { PageHeader, Button, Input, Modal, Table, Tr, Td, Badge, Toast } from '@/components/ui';
 import { formatPKR, toPaisa, todayISO } from '@/lib/utils/money';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 interface StaffRow {
   id: number; code: string; name: string; father_name: string; phone: string;
@@ -33,6 +34,14 @@ export default function StaffPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'staff:open_add') {
+        setAddOpen(true);
+      }
+    });
+  }, []);
 
   async function handleAdd() {
     setSaving(true);

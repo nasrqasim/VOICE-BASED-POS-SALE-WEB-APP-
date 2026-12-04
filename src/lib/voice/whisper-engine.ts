@@ -111,7 +111,7 @@ export async function getLocalWhisperStatus(): Promise<LocalWhisperStatus> {
 
 export function buildBusinessPrompt(): string {
   const baseTerms =
-    'System, create customer, make a sale, purchase, expense, diesel, cash, credit, udhar, bank transfer, ledger, balance, print invoice, confirm, save, cancel, cement, engine oil, sugar, rice, carton, ton, bag, litre, rupees, rupay, hazar, paanch, das, bees, pachees, pachaas';
+    'System, customer page par jao, Add New Customer par click karo, jiska naam, Nasr, Ali Raza, Ahmed, neeche scroll karo, upar scroll karo, opening balance debit credit, confirm and save kar do, ab doosra customer, isko cancel karo, vendor page par jao, sales page kholo, diesel expense, cash, bank, ledger, invoice, print';
   try {
     const db = getDb();
     const custNames = (
