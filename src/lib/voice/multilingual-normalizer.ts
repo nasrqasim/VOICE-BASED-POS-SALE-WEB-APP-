@@ -64,7 +64,7 @@ export const PAKISTANI_NAMES_VOCAB: NameVocabularyEntry[] = [
   {
     canonicalEn: 'Nasr',
     urduScript: 'نصر',
-    variants: ['nasr', 'nasar', 'nasir', 'nasrullah'],
+    variants: ['nasr', 'nasar', 'naasar', 'nasir', 'nasrullah'],
   },
   {
     canonicalEn: 'Bilal',
@@ -232,6 +232,7 @@ export function normalizeMultilingualPronunciation(rawText: string): string {
     .replace(/\bkanam\b/gi, 'ka naam')
     .replace(/\b([A-Za-z]+)lichho\b/gi, '$1 likho')
     .replace(/\b([A-Za-z]+)likho\b/gi, '$1 likho')
+    .replace(/\bnaasar\b/gi, 'Nasr')
     .replace(/\bkarim\s+bakhshir\b/gi, 'Karim Bakhsh')
     .replace(/\bgskonam\b/gi, 'jiska naam')
     .replace(/\bgska\s+nam\b/gi, 'jiska naam')
