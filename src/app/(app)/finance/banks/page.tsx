@@ -4,6 +4,7 @@ import { Plus, Printer } from 'lucide-react';
 import { PageHeader, Button, Input, Modal, Table, Tr, Td, Badge, Toast } from '@/components/ui';
 import { formatPKR, toPaisa } from '@/lib/utils/money';
 import { openA4TablePrintWindow } from '@/components/print/A4PrintUtils';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export default function BankManagementPage() {
   const [banks, setBanks] = useState<Array<{
@@ -31,6 +32,12 @@ export default function BankManagementPage() {
   }, [selectedId]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'banks:open_add') setAddOpen(true);
+    });
+  }, []);
 
   async function handleAddBank() {
     try {

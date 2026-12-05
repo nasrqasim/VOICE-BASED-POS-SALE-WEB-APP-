@@ -13,9 +13,11 @@ export async function POST(req: NextRequest) {
   return withAuth(undefined, async () => {
     const formData = await req.formData();
     const audio = formData.get('audio');
-    const langRaw = String(formData.get('language') || 'en');
+    const langRaw = String(formData.get('language') || 'auto');
+    const fieldHintRaw = formData.get('fieldHint');
+    const fieldHint = typeof fieldHintRaw === 'string' && fieldHintRaw.trim() ? fieldHintRaw.trim() : null;
     const language: 'en' | 'ur' | 'auto' =
-      langRaw.startsWith('ur') ? 'ur' : langRaw === 'auto' ? 'auto' : 'en';
+      langRaw.startsWith('ur') ? 'ur' : langRaw === 'en' ? 'en' : 'auto';
 
     if (!audio || !(audio instanceof Blob)) {
       return NextResponse.json({ error: 'Missing WAV audio blob' }, { status: 400 });
@@ -27,7 +29,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Audio buffer too small' }, { status: 400 });
     }
 
-    const result = await transcribeAudioBuffer(wavBuffer, language);
+    const result = await transcribeAudioBuffer(wavBuffer, language, fieldHint);
     return NextResponse.json(result);
   });
 }

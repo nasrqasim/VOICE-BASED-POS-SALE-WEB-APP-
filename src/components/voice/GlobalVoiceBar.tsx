@@ -66,7 +66,7 @@ export function GlobalVoiceBar() {
   }
 
   return (
-    <div className="no-print border-t bg-white shadow-2xl z-40" style={{ borderColor: 'var(--border)' }}>
+    <div data-voice-assistant-chrome="true" className="no-print border-t bg-white shadow-2xl z-40" style={{ borderColor: 'var(--border)' }}>
       {/* Confirmation / Clarification Banner */}
       {(va.pendingPreview || va.clarifyOptions.length > 0) && (
         <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-3">

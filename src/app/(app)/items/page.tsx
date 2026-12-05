@@ -54,10 +54,25 @@ export default function ItemsPage() {
   useEffect(() => {
     return subscribeVoiceUIActions((action) => {
       if (action.type === 'items:open_add') setAddOpen(true);
-      else if (action.type === 'items:filter_low_stock') setLowStock(action.enabled);
+      else if (action.type === 'items:fill_form') {
+        setAddOpen(true);
+        setForm((prev) => ({
+          ...prev,
+          name: action.fields.name !== undefined ? action.fields.name : prev.name,
+          categoryId: action.fields.categoryId !== undefined ? action.fields.categoryId : prev.categoryId,
+          unitId: action.fields.unitId !== undefined ? action.fields.unitId : prev.unitId,
+          purchasePrice: action.fields.purchasePricePkr !== undefined ? action.fields.purchasePricePkr : prev.purchasePrice,
+          salePrice: action.fields.salePricePkr !== undefined ? action.fields.salePricePkr : prev.salePrice,
+          openingStock: action.fields.openingStock !== undefined ? action.fields.openingStock : prev.openingStock,
+          lowStockLimit: action.fields.minStockAlert !== undefined ? action.fields.minStockAlert : prev.lowStockLimit,
+          synonyms: action.fields.synonyms !== undefined ? action.fields.synonyms : prev.synonyms,
+        }));
+      } else if (action.type === 'items:save_form') {
+        if (form.name.trim()) handleAdd();
+      } else if (action.type === 'items:filter_low_stock') setLowStock(action.enabled);
       else if (action.type === 'items:search') setSearch(action.query);
     });
-  }, []);
+  });
 
   async function handleAdd() {
     setSaving(true);

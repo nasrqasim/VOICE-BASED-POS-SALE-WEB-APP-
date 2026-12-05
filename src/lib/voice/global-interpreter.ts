@@ -5,6 +5,10 @@
  */
 
 import { normalizeDigits, replaceWordNumbers, rankEntityCandidates } from './parser';
+import {
+  normalizeMultilingualPronunciation,
+  translateUrduCommandVocabulary,
+} from './multilingual-normalizer';
 import type { EntityMatchOption, VoiceEntityCandidate } from './types';
 
 export type GlobalVoiceState =
@@ -65,17 +69,21 @@ export interface QueuedAction {
 export interface CustomerCreateDraft {
   name: string;
   phone: string;
+  cnic?: string;
   address: string;
   openingBalancePkr: number;
   openingBalanceType: 'due' | 'advance' | null;
+  notes?: string;
 }
 
 export interface VendorCreateDraft {
   name: string;
   phone: string;
+  cnic?: string;
   address: string;
   openingBalancePkr: number;
   openingBalanceType: 'payable' | 'advance' | null;
+  notes?: string;
 }
 
 export interface ReceiptDraft {
@@ -196,7 +204,7 @@ export function detectGlobalControl(rawText: string): GlobalControlAction | null
   const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
   if (!lower) return null;
 
-  if (/^(turn\s+(?:off\s+)?voice(?:\s+assistant)?(?:\s+off)?|voice\s+off|disable\s+voice|stop\s+listening\s+permanently|mic\s+off|band\s+kar\s+do\s+voice)$/.test(lower)) {
+  if (/^(turn\s+(?:off\s+)?voice(?:\s+assistant)?(?:\s+off)?|voice\s+off|disable\s+(?:voice(?:\s+assistant)?|assistant)|stop\s+listening(?:\s+permanently)?|mic\s+off|band\s+kar\s+do\s+voice)$/.test(lower)) {
     return 'STOP_PERMANENT';
   }
   if (/^(pause|pause\s+listening|ruko|thairo)$/.test(lower)) return 'PAUSE';
@@ -218,9 +226,10 @@ export function detectGlobalControl(rawText: string): GlobalControlAction | null
  * Never alters proper names unless matching known Roman Urdu connector/UI terms.
  */
 export function normalizeRomanUrduPhonetics(rawText: string): string {
-  return rawText
+  const pre = translateUrduCommandVocabulary(normalizeMultilingualPronunciation(rawText));
+  return pre
     .replace(/\b(?:gskonam|gskonaam|jiskanaam|jis\s+ka\s+naam|jiska\s+nam)\b/gi, 'jiska naam')
-    .replace(/\b(?:of|up)\s+(?=(?:neeche|niche|doosra|dusra|confirm|save)\b)/gi, 'ab ')
+    .replace(/\b(?:of|up)\s+(?=(?:neeche|niche|doosra|dusra|confirm|save|balance)\b)/gi, 'ab ')
     .replace(/\b(?:neche|niche)\b/gi, 'neeche')
     .replace(/\b(?:dusra|doosri)\b/gi, 'doosra')
     .replace(/\b(?:ooper|upper)\s+scroll\b/gi, 'upar scroll')
@@ -229,6 +238,25 @@ export function normalizeRomanUrduPhonetics(rawText: string): string {
     .replace(/\bor\s+(?=(?:vendors?|customers?|sales?|purchases?|expenses?|inventory|reports?|dashboard|open|go|add|create|click|save)\b)/gi, 'aur ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export type FieldNavigationAction = 'skip' | 'previous_field' | 'explain_field' | 'explain_balance';
+
+export function detectFieldNavigationCommand(rawText: string): FieldNavigationAction | null {
+  const norm = normalizeRomanUrduPhonetics(rawText).toLowerCase().replace(/[.,!?۔]/g, '').trim();
+  if (/^(skip|skip\s+(?:this|this\s+field|it)|next|next\s+field|agla\s+field|chhod\s+do|nahi\s+hai)$/.test(norm)) {
+    return 'skip';
+  }
+  if (/^(previous|previous\s+field|prev|pichla\s+field|pichlay\s+field|back\s+field)$/.test(norm)) {
+    return 'previous_field';
+  }
+  if (/\b(explain\s+(?:opening\s+)?balance|ab\s+balance\s+explain\s+karo|balance\s+samjhao|debit\s+(?:aur|and)\s+credit\s+samjhao|debit\s+credit\s+explain)\b/.test(norm)) {
+    return 'explain_balance';
+  }
+  if (/\b(explain\s+(?:this\s+)?field|what\s+is\s+this\s+field|ye\s+field\s+kya\s+hai|is\s+field\s+ko\s+samjhao)\b/.test(norm)) {
+    return 'explain_field';
+  }
+  return null;
 }
 
 export function detectScrollCommand(rawText: string): 'down' | 'up' | 'top' | 'bottom' | null {
@@ -241,7 +269,7 @@ export function detectScrollCommand(rawText: string): 'down' | 'up' | 'top' | 'b
 
 export function detectFormReviewCommand(rawText: string): boolean {
   const norm = normalizeRomanUrduPhonetics(rawText).toLowerCase();
-  return /\b(form\s+check\s+karo|check\s+(?:the\s+)?form|review\s+(?:the\s+)?(?:complete\s+)?(?:customer|vendor|sale|purchase|expense)?\s*form|form\s+dikhao)\b/.test(
+  return /\b(form\s+(?:check|review)\s+karo|check\s+(?:the\s+)?form|review\s+(?:the\s+)?(?:complete\s+)?(?:customer|vendor|sale|purchase|expense|item|staff)?\s*(?:form|information)|form\s+dikhao)\b/.test(
     norm
   );
 }
@@ -577,28 +605,40 @@ export function extractPhonePK(text: string): string {
   return '';
 }
 
+export function extractCnicPK(text: string): string {
+  const digits = text.replace(/[^\d]/g, '');
+  const m = digits.match(/\b(\d{5})(\d{7})(\d{1})\b/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return '';
+}
+
 export function extractCustomerFields(rawText: string, existing?: CustomerCreateDraft): CustomerCreateDraft {
   const norm = normalizeSpokenText(normalizeRomanUrduPhonetics(rawText));
   const lower = norm.toLowerCase();
 
   let name = existing?.name || '';
   let phone = existing?.phone || '';
+  let cnic = existing?.cnic || '';
   let address = existing?.address || '';
   let openingBalancePkr = existing?.openingBalancePkr ?? 0;
   let openingBalanceType = existing?.openingBalanceType ?? null;
+  let notes = existing?.notes || '';
 
   const detectedPhone = extractPhonePK(norm);
   if (detectedPhone) phone = detectedPhone;
 
-  // Handle "phone nahi hai" / "address nahi hai" explicitly without modifying name
-  if (/\b(?:email|phone|address)\s+(?:nahi\s+hai|nahin\s+hai|not\s+available|none)\b/i.test(lower)) {
-    return { name, phone, address, openingBalancePkr, openingBalanceType };
+  const detectedCnic = extractCnicPK(norm);
+  if (detectedCnic) cnic = detectedCnic;
+
+  // Handle "phone/cnic/email/address/notes nahi hai" explicitly without modifying name
+  if (/\b(?:email|phone|cnic|address|notes?)\s+(?:nahi\s+hai|nahin\s+hai|not\s+available|none)\b/i.test(lower)) {
+    return { name, phone, cnic, address, openingBalancePkr, openingBalanceType, notes };
   }
 
   // Name extraction:
-  // "name Nasr", "customer name Ali Raza", "named Nasr", "jiska naam Nasr hoga", "ka naam Nasr rakho", "naam Nasr enter karo"
+  // Supports: "name Ibrahim", "Name mein Ibrahim likho", "Customer ka naam ابراہیم likho", "jiska naam Nasr hoga"
   const namePatterns = [
-    /(?:jiska\s+naam|customer\s+named|customer\s+name|vendor\s+named|vendor\s+name|named|name\s+is|name|ka\s+naam|naam)\s+([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|phone|number|address|opening|debit|credit|balance|hoga|hai|rakho|enter|karo|save|$))/i,
+    /(?:jiska\s+naam|customer\s+named|customer\s+name|vendor\s+named|vendor\s+name|ka\s+naam|name\s+mein|naam\s+mein|named|name\s+is|name|naam)\s+([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|phone|number|cnic|address|opening|debit|credit|balance|notes?|hoga|hai|rakho|enter|likho|karo|save|$))/i,
   ];
   let matchedName = '';
   for (const re of namePatterns) {
@@ -609,7 +649,7 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
     }
   }
   if (matchedName) {
-    name = matchedName.replace(/\b(is|hai|hoga|rakho|enter|karo)\b$/i, '').trim();
+    name = matchedName.replace(/\b(is|hai|hoga|rakho|enter|likho|karo)\b$/i, '').trim();
   } else if (!name) {
     const strippedForLead = norm
       .replace(
@@ -618,22 +658,30 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
       )
       .trim();
     const leadMatch = strippedForLead.match(
-      /^([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\baddress\b|\bopening\b|$))/i
+      /^([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\bcnic\b|\baddress\b|\bopening\b|\blikho\b|$))/i
     );
     const candidate = leadMatch?.[1]?.trim() || '';
     const ignoreWords =
-      /^(create|new|another|doosra|customer|vendor|supplier|add|make|open|enter|his|her|the|a|an|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|address|email|ek|naya)$/i;
-    if (candidate && !ignoreWords.test(candidate) && !/\b(?:customer|vendor|supplier)\b/i.test(candidate) && !/^\d+$/.test(candidate)) {
+      /^(create|new|another|doosra|customer|vendor|supplier|add|make|open|enter|his|her|the|a|an|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|cnic|address|email|notes?|ek|naya|skip|next|previous)$/i;
+    if (candidate && !ignoreWords.test(candidate) && !/\b(?:customer|vendor|supplier|opening|balance|debit|credit|scroll)\b/i.test(candidate) && !/^\d+$/.test(candidate)) {
       name = candidate;
     }
   }
 
-  // Address extraction
+  // Address extraction ("address Hub", "Address Hub likho")
   const addrMatch = norm.match(
-    /\baddress\s+(?:is\s+)?([A-Za-z0-9\u0600-\u06FF\s#-]+?)(?=\s*(?:,|phone|opening|debit|credit|balance|enter|karo|$))/i
+    /\baddress\s+(?:is\s+|mein\s+)?([A-Za-z0-9\u0600-\u06FF\s#-]+?)(?=\s*(?:,|phone|cnic|opening|debit|credit|balance|notes?|enter|likho|karo|$))/i
   );
   if (addrMatch && addrMatch[1]) {
     address = addrMatch[1].trim();
+  }
+
+  // Notes extraction
+  const notesMatch = norm.match(
+    /\bnotes?\s+(?:is\s+|are\s+|mein\s+)?([A-Za-z0-9\u0600-\u06FF\s.,#-]+?)(?=\s*(?:likho|enter|karo|save|$))/i
+  );
+  if (notesMatch && notesMatch[1]) {
+    notes = notesMatch[1].trim();
   }
 
   // Opening balance + accounting direction
@@ -642,7 +690,7 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
     openingBalanceType = 'due';
   } else {
     const balMatch = norm.match(
-      /(?:opening\s+(?:debit|credit|due|advance)?\s*balance|balance|debit|credit)\s*(?:is|of|:|=)?\s*(\d+(?:\.\d+)?)/i
+      /(?:opening\s+(?:debit|credit|due|advance)?\s*balance|balance|debit|credit)\s*(?:is|of|mein|:|=)?\s*(\d+(?:\.\d+)?)/i
     );
     const balMatch2 = norm.match(
       /(\d+(?:\.\d+)?)\s*(?:rs|pkr|rupees|rupay)?\s*(?:opening\s+)?(?:debit|credit|due|advance)\b/i
@@ -651,13 +699,18 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
     else if (balMatch2) openingBalancePkr = parseFloat(balMatch2[1]);
   }
 
-  if (/\b(debit|due|receivable|owes\s+us|lena\s+hai|dena\s+hai\s+customer\s+ne)\b/i.test(lower)) {
+  // Support "Credit ki jagah debit select karo" cleanly by evaluating explicit replacement target first
+  const replaceDirM = lower.match(/\b(?:ki\s+jagah|instead\s+of|change\s+to|select)\s+(debit|credit|due|advance|payable|udhaar|jama)\b/i);
+  if (replaceDirM) {
+    const target = replaceDirM[1].toLowerCase();
+    openingBalanceType = target === 'credit' || target === 'advance' || target === 'jama' ? 'advance' : 'due';
+  } else if (/\b(debit|due|receivable|udhaar|owes\s+us|lena\s+hai)\b/i.test(lower)) {
     openingBalanceType = 'due';
   } else if (/\b(credit|advance|payable|we\s+owe|jama)\b/i.test(lower)) {
     openingBalanceType = 'advance';
   }
 
-  return { name, phone, address, openingBalancePkr, openingBalanceType };
+  return { name, phone, cnic, address, openingBalancePkr, openingBalanceType, notes };
 }
 
 export function extractVendorFields(rawText: string, existing?: VendorCreateDraft): VendorCreateDraft {
@@ -667,18 +720,22 @@ export function extractVendorFields(rawText: string, existing?: VendorCreateDraf
       ? {
           name: existing.name,
           phone: existing.phone,
+          cnic: existing.cnic,
           address: existing.address,
           openingBalancePkr: existing.openingBalancePkr,
           openingBalanceType: existing.openingBalanceType === 'payable' ? 'due' : existing.openingBalanceType,
+          notes: existing.notes,
         }
       : undefined
   );
   return {
     name: custLike.name,
     phone: custLike.phone,
+    cnic: custLike.cnic,
     address: custLike.address,
     openingBalancePkr: custLike.openingBalancePkr,
     openingBalanceType: custLike.openingBalanceType === 'due' ? 'payable' : custLike.openingBalanceType,
+    notes: custLike.notes,
   };
 }
 

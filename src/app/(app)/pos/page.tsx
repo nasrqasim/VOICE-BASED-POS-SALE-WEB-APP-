@@ -122,6 +122,17 @@ export default function ManualPOSPage() {
             },
           ];
         });
+      } else if (action.type === 'pos:remove_item') {
+        setCart((prev) => prev.filter((c) => c.itemId !== action.itemId));
+      } else if (action.type === 'pos:set_charges') {
+        if (action.discountPkr !== undefined) setDiscountPkr(action.discountPkr);
+        if (action.freightPkr !== undefined) setFreightPkr(action.freightPkr);
+        if (action.rentPkr !== undefined) setRentPkr(action.rentPkr);
+        if (action.dieselPkr !== undefined) setDieselPkr(action.dieselPkr);
+        if (action.otherPkr !== undefined) setOtherPkr(action.otherPkr);
+        if (action.vehicleNo !== undefined) setVehicleNo(action.vehicleNo);
+        if (action.driverName !== undefined) setDriverName(action.driverName);
+        if (action.notes !== undefined) setNotes(action.notes);
       } else if (action.type === 'pos:set_payment') {
         if (action.credit) {
           setCashPaidPkr(0);
@@ -130,6 +141,7 @@ export default function ManualPOSPage() {
         } else {
           if (action.cashPaidPkr !== undefined) setCashPaidPkr(action.cashPaidPkr);
           if (action.bankPaidPkr !== undefined) setBankPaidPkr(action.bankPaidPkr);
+          if (action.bankAccId !== undefined) setBankAccId(action.bankAccId);
         }
       } else if (action.type === 'pos:clear_cart') {
         setCart([]);

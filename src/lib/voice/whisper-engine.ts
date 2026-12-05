@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { getDb } from '@/lib/db/connection';
+import { buildContextualWhisperPrompt } from './multilingual-normalizer';
 
 const WHISPER_PORT = Number(process.env.WHISPER_SERVER_PORT || 8178);
 const WHISPER_HOST = '127.0.0.1';
@@ -109,9 +110,7 @@ export async function getLocalWhisperStatus(): Promise<LocalWhisperStatus> {
   };
 }
 
-export function buildBusinessPrompt(): string {
-  const baseTerms =
-    'System, customer page par jao, Add New Customer par click karo, jiska naam, Nasr, Ali Raza, Ahmed, neeche scroll karo, upar scroll karo, opening balance debit credit, confirm and save kar do, ab doosra customer, isko cancel karo, vendor page par jao, sales page kholo, diesel expense, cash, bank, ledger, invoice, print';
+export function buildBusinessPrompt(fieldHint?: string | null): string {
   try {
     const db = getDb();
     const custNames = (
@@ -123,9 +122,9 @@ export function buildBusinessPrompt(): string {
     const itemNames = (
       db.prepare(`SELECT name FROM items WHERE status = 'active' ORDER BY id DESC LIMIT 30`).all() as Array<{ name: string }>
     ).map((r) => r.name);
-    return [baseTerms, ...custNames, ...vendNames, ...itemNames].join(', ').slice(0, 900);
+    return buildContextualWhisperPrompt([...custNames, ...vendNames, ...itemNames], fieldHint);
   } catch {
-    return baseTerms;
+    return buildContextualWhisperPrompt([], fieldHint);
   }
 }
 
@@ -163,7 +162,7 @@ async function ensureWhisperServerStarted(): Promise<boolean> {
           '-t',
           String(threads),
           '-l',
-          'en',
+          'auto',
           '-sns',
           '--no-timestamps',
           '--carry-initial-prompt',
@@ -226,7 +225,8 @@ export interface LocalTranscribeResult {
 
 export async function transcribeAudioBuffer(
   wavBuffer: Buffer,
-  language: 'en' | 'ur' | 'auto' = 'en'
+  language: 'en' | 'ur' | 'auto' = 'auto',
+  fieldHint?: string | null
 ): Promise<LocalTranscribeResult> {
   const started = Date.now();
   const paths = resolveWhisperPaths();
@@ -234,8 +234,8 @@ export async function transcribeAudioBuffer(
     throw new Error('Local Whisper model is not installed in voice-engine/models/. Run setup or use manual text input.');
   }
 
-  const prompt = buildBusinessPrompt();
-  const langArg = language === 'ur' ? 'ur' : language === 'auto' ? 'auto' : 'en';
+  const prompt = buildBusinessPrompt(fieldHint);
+  const langArg = language === 'ur' ? 'ur' : language === 'en' ? 'en' : 'auto';
 
   // Primary: fast persistent whisper-server.exe
   const serverOk = await ensureWhisperServerStarted();

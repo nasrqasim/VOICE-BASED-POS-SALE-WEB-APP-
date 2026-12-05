@@ -58,7 +58,7 @@ export default function VendorsPage() {
 
   useEffect(() => {
     const isDirty = Boolean(
-      addOpen && (form.name.trim() || form.phone.trim() || form.address.trim() || form.openingBalancePaisa > 0)
+      addOpen && (form.name.trim() || form.phone.trim() || form.cnic.trim() || form.address.trim() || form.openingBalancePaisa > 0 || form.notes.trim())
     );
     reportActiveFormState({ page: '/vendors', formName: addOpen ? 'Add Vendor' : null, isOpen: addOpen, isDirty });
   }, [addOpen, form]);
@@ -76,11 +76,13 @@ export default function VendorsPage() {
           ...prev,
           name: action.fields.name !== undefined ? action.fields.name : prev.name,
           phone: action.fields.phone !== undefined ? action.fields.phone : prev.phone,
+          cnic: action.fields.cnic !== undefined ? action.fields.cnic : prev.cnic,
           address: action.fields.address !== undefined ? action.fields.address : prev.address,
           openingBalancePaisa:
             action.fields.openingBalancePkr !== undefined ? action.fields.openingBalancePkr : prev.openingBalancePaisa,
           openingBalanceType:
             action.fields.openingBalanceType !== undefined ? action.fields.openingBalanceType : prev.openingBalanceType,
+          notes: action.fields.notes !== undefined ? action.fields.notes : prev.notes,
         }));
       } else if (action.type === 'vendors:cancel_form') {
         setAddOpen(false);

@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { ArrowLeftRight } from 'lucide-react';
 import { PageHeader, Button, Input, Table, Tr, Td, Toast } from '@/components/ui';
 import { formatPKR, toPaisa, todayISO } from '@/lib/utils/money';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export default function BankTransfersPage() {
   const [cashAccounts, setCashAccounts] = useState<Array<{ id: number; name: string }>>([]);
@@ -31,6 +32,19 @@ export default function BankTransfersPage() {
   }, [toId]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'transfers:fill_form') {
+        if (action.fields.fromType) setFromType(action.fields.fromType);
+        if (action.fields.fromAccountId !== undefined) setFromId(action.fields.fromAccountId);
+        if (action.fields.toType) setToType(action.fields.toType);
+        if (action.fields.toAccountId !== undefined) setToId(action.fields.toAccountId);
+        if (action.fields.amountPkr !== undefined) setAmountPkr(action.fields.amountPkr);
+        if (action.fields.description !== undefined) setDesc(action.fields.description);
+      }
+    });
+  }, []);
 
   async function handleTransfer() {
     if (!fromId || !toId || amountPkr <= 0) {

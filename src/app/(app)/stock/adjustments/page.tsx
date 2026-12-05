@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { PageHeader, Button, Input, Toast } from '@/components/ui';
 import { toMilliQty, todayISO, formatQty } from '@/lib/utils/money';
+import { subscribeVoiceUIActions } from '@/lib/voice/ui-bridge';
 
 export default function StockAdjustmentsPage() {
   const [items, setItems] = useState<Array<{ id: number; name: string; unit_name: string; current_stock_milli: number }>>([]);
@@ -18,6 +19,17 @@ export default function StockAdjustmentsPage() {
     fetch('/api/items').then((r) => r.json()).then((d) => setItems(d.rows || []));
   }
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    return subscribeVoiceUIActions((action) => {
+      if (action.type === 'stock:fill_adjust') {
+        if (action.fields.itemId !== undefined) setItemId(action.fields.itemId);
+        if (action.fields.adjustmentType) setAdjustmentType(action.fields.adjustmentType);
+        if (action.fields.qty !== undefined) setQty(action.fields.qty);
+        if (action.fields.reason !== undefined) setReason(action.fields.reason);
+      }
+    });
+  }, []);
 
   async function handleSubmit() {
     if (!itemId || qty <= 0 || !reason.trim()) {
