@@ -111,6 +111,9 @@ const WORD_NUMBERS: Record<string, number> = {
   dedh: 1.5,
   dhai: 2.5,
   // Urdu script
+  'صفر': 0,
+  'سفر': 0,
+  'زیرو': 0,
   'ایک': 1,
   'دو': 2,
   'تین': 3,
@@ -123,7 +126,13 @@ const WORD_NUMBERS: Record<string, number> = {
   'دس': 10,
   'گیارہ': 11,
   'بارہ': 12,
+  'تیرہ': 13,
+  'چودہ': 14,
   'پندرہ': 15,
+  'سولہ': 16,
+  'سترہ': 17,
+  'اٹھارہ': 18,
+  'انیس': 19,
   'بیس': 20,
   'پچیس': 25,
   'تیس': 30,
@@ -223,9 +232,10 @@ export function replaceWordNumbers(text: string): string {
     if (clean in WORD_NUMBERS) {
       let current = WORD_NUMBERS[clean];
       let j = i + 1;
+      let usedLowPart = current > 0 && current % 100 !== 0 && current % 10 !== 0;
 
       // Combine compound numbers e.g. "twenty five thousand" -> (20 + 5) * 1000 = 25000
-      // or "one hundred twenty five" -> 125
+      // or "one hundred twenty five" -> 125 without absorbing subsequent phone digits (e.g. "300 12 3 4" != 315)
       let total = 0;
       while (j < tokens.length) {
         const nextClean = tokens[j].toLowerCase().replace(/[.,،۔!?]/g, '');
@@ -235,12 +245,24 @@ export function replaceWordNumbers(text: string): string {
           current = (current === 0 ? 1 : current) * nextVal;
           total += current;
           current = 0;
+          usedLowPart = false;
         } else if (nextVal === 100) {
-          current = (current === 0 ? 1 : current) * 100;
-        } else if (current >= 20 && current < 100 && nextVal < 10) {
+          if (current === 0 || current >= 100) break;
+          current = current * 100;
+          usedLowPart = false;
+        } else if (current >= 20 && current < 100 && current % 10 === 0 && nextVal > 0 && nextVal < 10) {
           current += nextVal;
-        } else if (current >= 100 && nextVal < 100) {
-          current += nextVal;
+          usedLowPart = true;
+        } else if (current >= 100 && !usedLowPart && nextVal > 0 && nextVal < 100) {
+          if (current % 100 === 0) {
+            current += nextVal;
+            if (nextVal < 20 || nextVal % 10 !== 0) usedLowPart = true;
+          } else if (current % 10 === 0 && nextVal < 10) {
+            current += nextVal;
+            usedLowPart = true;
+          } else {
+            break;
+          }
         } else {
           break;
         }

@@ -23,6 +23,7 @@ import {
   detectWakeWord,
   extractCustomerFields,
   extractExpenseFields,
+  extractPhoneDetailed,
   extractVendorFields,
   findMatchesForQuery,
   isExplicitConfirmation,
@@ -34,7 +35,11 @@ import {
 } from '@/lib/voice/global-interpreter';
 import { getApplicableFields, getFormSchemaById } from '@/lib/voice/form-schemas';
 import { highlightDomField } from '@/lib/voice/dom-form-inspector';
-import { resolveNameConfidence } from '@/lib/voice/multilingual-normalizer';
+import {
+  type VoiceOutputMode,
+  formatOutputByMode,
+  resolveNameConfidence,
+} from '@/lib/voice/multilingual-normalizer';
 import { performVoiceScroll, scrollToNamedField } from '@/lib/voice/scroll-controller';
 import { parseVoiceCommand } from '@/lib/voice/parser';
 import { SpeechSynthesisService } from '@/lib/voice/recognition';
@@ -46,12 +51,25 @@ import {
 import type { VoiceEntityCandidate } from '@/lib/voice/types';
 import { formatPKR, toMilliQty, toPaisa, todayISO } from '@/lib/utils/money';
 
-const PREF_STORAGE_KEY = 'erp_global_voice_pref_v2';
+const PREF_STORAGE_KEY = 'erp_global_voice_pref_v3';
+
+export type FieldCompletionState =
+  | 'NOT_VISITED'
+  | 'ASKED'
+  | 'LISTENING'
+  | 'VALUE_RECEIVED'
+  | 'VALUE_VALIDATED'
+  | 'VALUE_ENTERED'
+  | 'CONFIRMED'
+  | 'SKIPPED'
+  | 'NEEDS_CLARIFICATION'
+  | 'FAILED';
 
 interface VoicePrefs {
   enabled: boolean;
   ttsEnabled: boolean;
   language: 'en' | 'ur' | 'auto';
+  outputMode: VoiceOutputMode;
 }
 
 interface RefCatalog {
@@ -79,6 +97,8 @@ export interface VoiceAssistantContextValue {
   enabled: boolean;
   ttsEnabled: boolean;
   language: 'en' | 'ur' | 'auto';
+  outputMode: VoiceOutputMode;
+  fieldStates: Record<string, FieldCompletionState>;
   conversationActive: boolean;
   state: GlobalVoiceState;
   micRunning: boolean;
@@ -112,6 +132,7 @@ export interface VoiceAssistantContextValue {
   clearTranscript: () => void;
   clearConversation: () => void;
   setLanguage: (lang: 'en' | 'ur' | 'auto') => void;
+  setOutputMode: (mode: VoiceOutputMode) => void;
   setTtsEnabled: (on: boolean) => void;
   submitCommand: (text: string, bypassWakeWord?: boolean) => Promise<void>;
   confirmPending: () => Promise<void>;
@@ -136,7 +157,8 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     pathnameRef.current = pathname;
   }, [pathname]);
 
-  const [prefs, setPrefs] = useState<VoicePrefs>({ enabled: true, ttsEnabled: true, language: 'auto' });
+  const [prefs, setPrefs] = useState<VoicePrefs>({ enabled: true, ttsEnabled: true, language: 'auto', outputMode: 'preserve' });
+  const [fieldStates, setFieldStates] = useState<Record<string, FieldCompletionState>>({});
   const [conversationActive, setConversationActive] = useState(false);
   const [state, setState] = useState<GlobalVoiceState>('initializing');
   const [micRunning, setMicRunning] = useState(false);
@@ -199,6 +221,9 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
   const recoveryAttemptsRef = useRef(0);
   const activeFieldKeyRef = useRef<string | null>(null);
   const skippedFieldsRef = useRef<Set<string>>(new Set());
+  const fieldStatesRef = useRef<Record<string, FieldCompletionState>>({});
+  const lastFormKindRef = useRef<'customer_create' | 'vendor_create' | 'sale' | null>(null);
+  const pendingPhoneClarifyRef = useRef<{ workflow: 'customer_create' | 'vendor_create'; candidatePhone: string } | null>(null);
   const pendingNameClarifyRef = useRef<{
     workflow: 'customer_create' | 'vendor_create';
     candidates: string[];
@@ -358,6 +383,9 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       pendingAfterDiscardRef.current = [];
       activeFieldKeyRef.current = null;
       skippedFieldsRef.current.clear();
+      fieldStatesRef.current = {};
+      setFieldStates({});
+      pendingPhoneClarifyRef.current = null;
       pendingNameClarifyRef.current = null;
       setActiveWorkflow('none');
       setPendingPreview(null);
@@ -670,7 +698,15 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
 
   const syncCustomerDraftAndPrompt = useCallback(
     (d: CustomerCreateDraft, speakMissing = true) => {
-      customerDraftRef.current = d;
+      const outMode = prefsRef.current.outputMode;
+      const formattedDraft: CustomerCreateDraft = {
+        ...d,
+        name: d.name ? formatOutputByMode(d.name, 'name', outMode) : '',
+        address: d.address ? formatOutputByMode(d.address, 'address', outMode) : '',
+        notes: d.notes ? formatOutputByMode(d.notes, 'notes', outMode) : '',
+      };
+      customerDraftRef.current = formattedDraft;
+      lastFormKindRef.current = 'customer_create';
       setActiveWorkflow('customer_create');
       setCurrentTask('Create Customer');
 
@@ -678,58 +714,67 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
       dispatchVoiceUIAction({
         type: 'customers:fill_form',
         fields: {
-          name: d.name,
-          phone: d.phone,
-          cnic: d.cnic || '',
-          address: d.address,
-          openingBalancePkr: d.openingBalancePkr,
-          openingBalanceType: d.openingBalanceType ?? 'due',
-          notes: d.notes || '',
+          name: formattedDraft.name,
+          phone: formattedDraft.phone,
+          cnic: formattedDraft.cnic || '',
+          address: formattedDraft.address,
+          openingBalancePkr: formattedDraft.openingBalancePkr,
+          openingBalanceType: formattedDraft.openingBalanceType ?? 'due',
+          notes: formattedDraft.notes || '',
         },
       });
-      if (d.openingBalancePkr > 0 || d.openingBalanceType) {
+      if (formattedDraft.openingBalancePkr > 0 || formattedDraft.openingBalanceType) {
         scrollToNamedField('Opening Balance');
       }
 
       setPendingPreview({
         title: 'Customer Form Preview',
         lines: [
-          { label: 'Name', value: d.name || '(Missing)' },
-          { label: 'Phone', value: d.phone || (skippedFieldsRef.current.has('phone') ? '(Skipped)' : '(Not set)') },
-          { label: 'CNIC', value: d.cnic || (skippedFieldsRef.current.has('cnic') ? '(Skipped)' : '(Not set)') },
-          { label: 'Address', value: d.address || (skippedFieldsRef.current.has('address') ? '(Skipped)' : '(Not set)') },
+          { label: 'Name', value: formattedDraft.name || '(Missing)' },
+          { label: 'Phone', value: formattedDraft.phone || (skippedFieldsRef.current.has('phone') ? '(Skipped)' : '(Not set)') },
+          { label: 'CNIC', value: formattedDraft.cnic || (skippedFieldsRef.current.has('cnic') ? '(Skipped)' : '(Not set)') },
+          { label: 'Address', value: formattedDraft.address || (skippedFieldsRef.current.has('address') ? '(Skipped)' : '(Not set)') },
           {
             label: 'Opening Balance',
             value:
-              d.openingBalancePkr > 0
-                ? `${formatPKR(toPaisa(d.openingBalancePkr))} (${d.openingBalanceType ? d.openingBalanceType.toUpperCase() : 'SPECIFY DEBIT/CREDIT'})`
+              formattedDraft.openingBalancePkr > 0
+                ? `${formatPKR(toPaisa(formattedDraft.openingBalancePkr))} (${formattedDraft.openingBalanceType ? formattedDraft.openingBalanceType.toUpperCase() : 'SPECIFY DEBIT/CREDIT'})`
                 : skippedFieldsRef.current.has('openingBalancePkr')
                   ? 'PKR 0 (Skipped)'
                   : 'PKR 0',
           },
-          { label: 'Notes', value: d.notes || (skippedFieldsRef.current.has('notes') ? '(Skipped)' : '(Not set)') },
+          { label: 'Notes', value: formattedDraft.notes || (skippedFieldsRef.current.has('notes') ? '(Skipped)' : '(Not set)') },
         ],
       });
 
       const draftMap: Record<string, unknown> = {
-        name: d.name,
-        phone: d.phone,
-        cnic: d.cnic || '',
-        address: d.address,
-        openingBalancePkr: d.openingBalancePkr,
-        openingBalanceType: d.openingBalanceType || '',
-        notes: d.notes || '',
+        name: formattedDraft.name,
+        phone: formattedDraft.phone,
+        cnic: formattedDraft.cnic || '',
+        address: formattedDraft.address,
+        openingBalancePkr: formattedDraft.openingBalancePkr,
+        openingBalanceType: formattedDraft.openingBalanceType || '',
+        notes: formattedDraft.notes || '',
       };
 
       const applicable = getApplicableFields('customer_form', draftMap);
-      const nextMissing = applicable.find((f) => {
-        if (skippedFieldsRef.current.has(f.key)) return false;
-        const val = draftMap[f.key];
-        if (f.key === 'openingBalancePkr') return !val && !d.openingBalanceType;
-        return !val;
-      });
+      const nextStates: Record<string, FieldCompletionState> = {};
+      for (const f of applicable) {
+        if (skippedFieldsRef.current.has(f.key)) {
+          nextStates[f.key] = 'SKIPPED';
+        } else if (f.key === 'openingBalancePkr' ? Boolean(draftMap[f.key] || formattedDraft.openingBalanceType) : Boolean(draftMap[f.key])) {
+          nextStates[f.key] = 'VALUE_ENTERED';
+        } else {
+          nextStates[f.key] = 'NOT_VISITED';
+        }
+      }
+
+      const nextMissing = applicable.find((f) => nextStates[f.key] === 'NOT_VISITED');
 
       if (nextMissing) {
+        nextStates[nextMissing.key] = 'ASKED';
+        fieldStatesRef.current = nextStates;
+        setFieldStates(nextStates);
         activeFieldKeyRef.current = nextMissing.key;
         setState('filling_form');
         setMissingInfo(`${nextMissing.label}${nextMissing.required ? ' (required)' : ' (optional)'}`);
@@ -740,18 +785,20 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         return;
       }
 
+      fieldStatesRef.current = nextStates;
+      setFieldStates(nextStates);
       activeFieldKeyRef.current = null;
       setMissingInfo('');
       setState('waiting_for_confirmation');
       if (speakMissing) {
         const balDesc =
-          d.openingBalancePkr > 0
-            ? d.openingBalanceType === 'advance'
-              ? `opening balance ${d.openingBalancePkr} rupees Credit, meaning Customer Advance`
-              : `opening balance ${d.openingBalancePkr} rupees Debit, meaning Customer Owes business (IN DUE)`
+          formattedDraft.openingBalancePkr > 0
+            ? formattedDraft.openingBalanceType === 'advance'
+              ? `opening balance ${formattedDraft.openingBalancePkr} rupees Credit, meaning Customer Advance`
+              : `opening balance ${formattedDraft.openingBalancePkr} rupees Debit, meaning Customer Owes business (IN DUE)`
             : 'zero opening balance';
         speak(
-          `All applicable fields have been completed. Review: Customer Name ${d.name}, Phone ${d.phone || 'skipped'}, CNIC ${d.cnic || 'skipped'}, Address ${d.address || 'skipped'}, ${balDesc}. Say Confirm and Save to create this customer.`
+          `All applicable fields have been completed. Review: Customer Name ${formattedDraft.name}, Phone ${formattedDraft.phone || 'skipped'}, CNIC ${formattedDraft.cnic || 'skipped'}, Address ${formattedDraft.address || 'skipped'}, ${balDesc}, Notes ${formattedDraft.notes || 'skipped'}. Say Confirm and Save to create this customer.`
         );
       }
     },
@@ -971,10 +1018,70 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         setState(idleReadyState());
         return 'continue';
       }
+      if (ctrl === 'REOPEN_FORM') {
+        const last = lastFormKindRef.current;
+        if (last === 'vendor_create') {
+          await navigateAndWait('/vendors', 'Vendors');
+          dispatchVoiceUIAction({ type: 'vendors:open_add', reset: false });
+          speak('Reopened the Vendor form.');
+        } else {
+          await navigateAndWait('/customers', 'Customers');
+          dispatchVoiceUIAction({ type: 'customers:open_add', reset: false });
+          speak('Reopened the Customer form.');
+        }
+        return 'continue';
+      }
+      if (ctrl === 'RESET_FORM') {
+        skippedFieldsRef.current.clear();
+        fieldStatesRef.current = {};
+        setFieldStates({});
+        if (workflowRef.current === 'vendor_create' || pathnameRef.current === '/vendors') {
+          dispatchVoiceUIAction({ type: 'vendors:open_add', reset: true });
+          const blank: VendorCreateDraft = { name: '', phone: '', cnic: '', address: '', openingBalancePkr: 0, openingBalanceType: null, notes: '' };
+          syncVendorDraftAndPrompt(blank, true);
+        } else {
+          dispatchVoiceUIAction({ type: 'customers:open_add', reset: true });
+          const blank: CustomerCreateDraft = { name: '', phone: '', cnic: '', address: '', openingBalancePkr: 0, openingBalanceType: null, notes: '' };
+          syncCustomerDraftAndPrompt(blank, true);
+        }
+        return 'stop_queue';
+      }
       if (ctrl === 'HELP') {
         speak('I am listening continuously. Say Open customers, Click Add New Customer, Create customer Nasr, Scroll down, Form check karo, Save customer, Open vendors, Add diesel expense, or Voice off.');
         setState(idleReadyState());
         return 'stop_queue';
+      }
+
+      // 1a. Pending partial phone number clarification (never loop repeatedly on Contact Number!)
+      if (pendingPhoneClarifyRef.current) {
+        const pendingPh = pendingPhoneClarifyRef.current;
+        const lowerPh = cmd.toLowerCase();
+        if (/\b(accept|yes|keep|haan|ji|ok|okay|thik)\b/i.test(lowerPh)) {
+          pendingPhoneClarifyRef.current = null;
+          setClarifyOptions([]);
+          if (pendingPh.workflow === 'customer_create') {
+            const cur = customerDraftRef.current || { name: '', phone: '', cnic: '', address: '', openingBalancePkr: 0, openingBalanceType: null, notes: '' };
+            syncCustomerDraftAndPrompt({ ...cur, phone: pendingPh.candidatePhone }, !hasMoreClauses);
+          } else {
+            const cur = vendorDraftRef.current || { name: '', phone: '', cnic: '', address: '', openingBalancePkr: 0, openingBalanceType: null, notes: '' };
+            syncVendorDraftAndPrompt({ ...cur, phone: pendingPh.candidatePhone }, !hasMoreClauses);
+          }
+          return 'continue';
+        }
+        if (/\b(skip|chhod|nahi)\b/i.test(lowerPh)) {
+          pendingPhoneClarifyRef.current = null;
+          setClarifyOptions([]);
+          skippedFieldsRef.current.add('phone');
+          if (pendingPh.workflow === 'customer_create' && customerDraftRef.current) {
+            syncCustomerDraftAndPrompt({ ...customerDraftRef.current, phone: '' }, true);
+          } else if (pendingPh.workflow === 'vendor_create' && vendorDraftRef.current) {
+            syncVendorDraftAndPrompt({ ...vendorDraftRef.current, phone: '' }, true);
+          }
+          return 'stop_queue';
+        }
+        // User dictated a corrected phone number -> clear pending prompt and process normally below
+        pendingPhoneClarifyRef.current = null;
+        setClarifyOptions([]);
       }
 
       // 1b. Pending phonetic name clarification resolution ("Did you say Ibrahim or Prime?")
@@ -1077,17 +1184,17 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
             setState('waiting_for_confirmation');
           }
           speak(
-            `Customer form review: Name ${d.name || 'missing'}, Phone ${d.phone || 'not set'}, Address ${d.address || 'not set'}, Opening balance ${d.openingBalancePkr} rupees ${d.openingBalanceType || 'not set'}. Shall I confirm and save?`
+            `Customer form review: Name ${d.name || 'missing'}, Phone ${d.phone || 'skipped'}, CNIC ${d.cnic || 'skipped'}, Address ${d.address || 'skipped'}, Opening balance ${d.openingBalancePkr} rupees ${d.openingBalanceType || 'not set'}, Notes ${d.notes || 'skipped'}. ${hasMoreClauses ? 'Proceeding.' : 'Shall I confirm and save?'}`
           );
-          return 'stop_queue';
+          return hasMoreClauses ? 'continue' : 'stop_queue';
         }
         if (workflowRef.current === 'vendor_create' && vendorDraftRef.current) {
           const d = vendorDraftRef.current;
           if (d.name) setState('waiting_for_confirmation');
           speak(
-            `Vendor form review: Name ${d.name || 'missing'}, Phone ${d.phone || 'not set'}, Address ${d.address || 'not set'}, Opening balance ${d.openingBalancePkr} rupees ${d.openingBalanceType || 'payable'}. Say confirm and save to proceed.`
+            `Vendor form review: Name ${d.name || 'missing'}, Phone ${d.phone || 'skipped'}, Address ${d.address || 'skipped'}, Opening balance ${d.openingBalancePkr} rupees ${d.openingBalanceType || 'payable'}. ${hasMoreClauses ? 'Proceeding.' : 'Say confirm and save to proceed.'}`
           );
-          return 'stop_queue';
+          return hasMoreClauses ? 'continue' : 'stop_queue';
         }
         if (workflowRef.current === 'sale' && saleDraftRef.current) {
           const d = saleDraftRef.current;
@@ -1374,7 +1481,53 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
             if (!hasMoreClauses) speak('Email skipped. Continuing form.');
             return 'continue';
           }
+          // Explicitly handle "Ab iska CNIC number likho" (focus CNIC without forcing a dummy value)
+          if (/^\s*(?:ab\s+)?(?:iska\s+)?cnic(?:\s+number)?\s*(?:likho|enter\s*(?:karo)?)\s*$/i.test(cmd)) {
+            activeFieldKeyRef.current = 'cnic';
+            highlightDomField(['CNIC']);
+            speak('CNIC Number. Please say the 13-digit CNIC number, or say Skip.');
+            return 'stop_queue';
+          }
+
           const updated = extractCustomerFields(cmd, current);
+
+          // Prevent "loop on contact number" by checking partial digits explicitly
+          if ((activeKey === 'phone' || /\b(phone|contact|number|mobile)\b/i.test(cmd)) && !updated.phone) {
+            const phCheck = extractPhoneDetailed(normalizeSpokenText(normalizeRomanUrduPhonetics(cmd)));
+            if (phCheck.phone && !phCheck.isComplete) {
+              pendingPhoneClarifyRef.current = { workflow: 'customer_create', candidatePhone: phCheck.phone };
+              fieldStatesRef.current = { ...fieldStatesRef.current, phone: 'NEEDS_CLARIFICATION' };
+              setFieldStates({ ...fieldStatesRef.current });
+              const curWithPartial = { ...current, phone: phCheck.phone };
+              dispatchVoiceUIAction({
+                type: 'customers:fill_form',
+                fields: { phone: phCheck.phone },
+              });
+              customerDraftRef.current = curWithPartial;
+              setClarifyOptions([
+                {
+                  label: `Accept ${phCheck.phone}`,
+                  onPick: () => {
+                    pendingPhoneClarifyRef.current = null;
+                    setClarifyOptions([]);
+                    syncCustomerDraftAndPrompt(curWithPartial, true);
+                  },
+                },
+                {
+                  label: 'Skip Phone',
+                  onPick: () => {
+                    pendingPhoneClarifyRef.current = null;
+                    setClarifyOptions([]);
+                    skippedFieldsRef.current.add('phone');
+                    syncCustomerDraftAndPrompt({ ...current, phone: '' }, true);
+                  },
+                },
+              ]);
+              speak(`I heard ${phCheck.phone} (${phCheck.digitsCount} digits). Pakistani mobile numbers have 11 digits. Say Accept to keep ${phCheck.phone}, repeat the full number, or say Skip.`);
+              return 'stop_queue';
+            }
+          }
+
           if (updated.openingBalancePkr > 0 || updated.openingBalanceType) {
             skippedFieldsRef.current.delete('openingBalancePkr');
           }
@@ -1817,9 +1970,26 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
         }
       }
 
-      // 17. Direct Page Navigation (English, Roman Urdu, Mixed)
+      // 17. Direct Page Navigation (English, Urdu, Roman Urdu, Mixed) — with Unsaved Form Guard!
       const nav = matchDirectNavigation(cmd);
       if (nav) {
+        const hasUnsavedWork =
+          activeFormRef.current.isDirty ||
+          Boolean(
+            (customerDraftRef.current && (customerDraftRef.current.name || customerDraftRef.current.phone || customerDraftRef.current.address || customerDraftRef.current.notes)) ||
+              (vendorDraftRef.current && (vendorDraftRef.current.name || vendorDraftRef.current.phone)) ||
+              (saleDraftRef.current && saleDraftRef.current.items.length > 0)
+          );
+        const alreadyCanceled = workflowRef.current === 'none' && !activeFormRef.current.isOpen;
+        if (hasUnsavedWork && !alreadyCanceled) {
+          pendingAfterDiscardRef.current = [cmd];
+          setActiveWorkflow('discard_confirm');
+          setState('waiting_for_confirmation');
+          setMissingInfo(`Discard unsaved form to open ${nav.label}?`);
+          speak(`The current form contains unsaved data. Should I discard changes and open ${nav.label}, or stay here?`);
+          return 'stop_queue';
+        }
+
         await navigateAndWait(nav.path, nav.label);
         setLastSuccessOp(`Opened ${nav.label}`);
         if (!hasMoreClauses) speak(`${nav.label} page is open.`);
@@ -2047,7 +2217,7 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
 
   // Mount ONCE across the entire application lifetime
   useEffect(() => {
-    let saved: VoicePrefs = { enabled: true, ttsEnabled: true, language: 'en' };
+    let saved: VoicePrefs = { enabled: true, ttsEnabled: true, language: 'auto', outputMode: 'preserve' };
     try {
       const raw = localStorage.getItem(PREF_STORAGE_KEY);
       if (raw) saved = { ...saved, ...JSON.parse(raw) };
@@ -2077,6 +2247,8 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     enabled: prefs.enabled,
     ttsEnabled: prefs.ttsEnabled,
     language: prefs.language,
+    outputMode: prefs.outputMode,
+    fieldStates,
     conversationActive,
     state,
     micRunning,
@@ -2147,6 +2319,11 @@ export function VoiceAssistantProvider({ children }: { children: React.ReactNode
     },
     setLanguage: (language) => {
       const next = { ...prefsRef.current, language };
+      setPrefs(next);
+      localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(next));
+    },
+    setOutputMode: (outputMode) => {
+      const next = { ...prefsRef.current, outputMode };
       setPrefs(next);
       localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(next));
     },

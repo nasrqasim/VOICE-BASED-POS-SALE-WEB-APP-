@@ -84,6 +84,54 @@ export const PAKISTANI_NAMES_VOCAB: NameVocabularyEntry[] = [
 ];
 
 export const URDU_ACCOUNTING_VOCAB: Record<string, string> = {
+  // Multi-word UI & ERP commands (longest keys matched first)
+  'ایڈ نیو کسٹمر': 'Add New Customer',
+  'ایڈ نیو وینڈر': 'Add New Vendor',
+  'شناختی کارڈ نمبر': 'cnic number',
+  'شناختی کارڈ': 'cnic',
+  'اوپننگ بیلنس': 'opening balance',
+  'شروعاتی بیلنس': 'opening balance',
+  'کانٹیکٹ نمبر': 'contact number',
+  'موبائل نمبر': 'phone number',
+  'فون نمبر': 'phone number',
+  'پر کلک کرو': 'click',
+  'محفوظ کر دو': 'confirm and save',
+  'محفوظ کریں': 'confirm and save',
+  'محفوظ کرو': 'save',
+  'سیو کر دو': 'confirm and save',
+  'تصدیق کر دو': 'confirm',
+  'تصدیق کرو': 'confirm',
+  'تصدیق کریں': 'confirm',
+  'منسوخ کر دو': 'cancel',
+  'منسوخ کرو': 'cancel',
+  'ایڈ کرو': 'add karo',
+  'چیک کرو': 'check karo',
+  'چیک کریں': 'check karo',
+  'ریویو کرو': 'review karo',
+  'چھوڑ دو': 'skip',
+  'چھوڑ دیں': 'skip',
+  'بند کر دو': 'band karo',
+  'بند کرو': 'band karo',
+  'انٹر کرو': 'enter',
+  'اس کا': 'iska',
+  'ان کا': 'iska',
+  // Pages & Entities
+  'کسٹمرز': 'customers',
+  'کسٹمر': 'customer',
+  'وینڈرز': 'vendors',
+  'وینڈر': 'vendor',
+  'سیلز': 'sales',
+  'سیل': 'sale',
+  'اسٹاک': 'stock',
+  'اسٹاف': 'staff',
+  'رپورٹس': 'reports',
+  'ڈیش بورڈ': 'dashboard',
+  'آئٹم': 'item',
+  'سیٹنگز': 'settings',
+  'بیک اپ': 'backup',
+  'پیج': 'page',
+  'صفحہ': 'page',
+  'فارم': 'form',
   // Financial / accounting concepts
   'ادھار': 'udhaar',
   'ادہار': 'udhaar',
@@ -109,49 +157,48 @@ export const URDU_ACCOUNTING_VOCAB: Record<string, string> = {
   'انوائس': 'invoice',
   'پرچی': 'receipt',
   'رعایت': 'discount',
-  // Commands
-  'محفوظ کرو': 'save',
-  'محفوظ کریں': 'save',
-  'سیو کرو': 'save',
-  'تصدیق کرو': 'confirm',
-  'تصدیق کریں': 'confirm',
-  'منسوخ کرو': 'cancel',
-  'چھوڑ دو': 'skip',
-  'چھوڑ دیں': 'skip',
+  // Action words & connectors
+  'کھولو': 'kholo',
+  'کھولیں': 'kholo',
+  'بناؤ': 'banao',
+  'رکھو': 'rakho',
+  'ڈالو': 'enter',
+  'دکھاؤ': 'show',
+  'سمجھاؤ': 'explain',
+  'پرنٹ': 'print',
   'اگلا': 'next',
   'پچھلا': 'previous',
   'لکھو': 'likho',
-  'دکھاؤ': 'show',
-  'کھولو': 'kholo',
+  'لکھ دیں': 'likho',
   'نیچے': 'neeche',
   'اوپر': 'upar',
   'نام': 'naam',
   'فون': 'phone',
+  'نمبر': 'number',
   'پتہ': 'address',
+  'ایڈریس': 'address',
   'نوٹس': 'notes',
-  'شناختی کارڈ': 'cnic',
+  'نوٹ': 'notes',
   'ڈیبٹ': 'debit',
   'کریڈٹ': 'credit',
   'ہاں': 'yes',
   'جی ہاں': 'yes',
   'نہیں': 'no',
-  // Urdu number words
+  'اب': 'ab',
+  'اور': 'aur',
+  'پھر': 'phir',
+  'کرو': 'karo',
+  'پر': 'par',
+  'میں': 'mein',
+  'کلک': 'click',
+  'نیا': 'naya',
+  'نئی': 'naya',
+  'دوسرا': 'doosra',
+  'واپس': 'wapas',
+  'جاؤ': 'jao',
   'صفر': '0',
-  'ایک': '1',
-  'دو': '2',
-  'تین': '3',
-  'چار': '4',
-  'پانچ': '5',
-  'چھ': '6',
-  'سات': '7',
-  'آٹھ': '8',
-  'نو': '9',
-  'دس': '10',
-  'بیس': '20',
-  'پچاس': '50',
-  'سو': '100',
-  'ہزار': '1000',
-  'لاکھ': '100000',
+  'سفر': '0',
+  'زیرو': '0',
 };
 
 const ROMAN_URDU_MARKERS =
@@ -181,6 +228,10 @@ export function normalizeMultilingualPronunciation(rawText: string): string {
   out = out
     .replace(/\bkanam-i-brahim-lek-ho\b/gi, 'ka naam Ibrahim likho')
     .replace(/\bi-brahim\b/gi, 'Ibrahim')
+    .replace(/\bkhanam\b/gi, 'ka naam')
+    .replace(/\bkanam\b/gi, 'ka naam')
+    .replace(/\b([A-Za-z]+)lichho\b/gi, '$1 likho')
+    .replace(/\b([A-Za-z]+)likho\b/gi, '$1 likho')
     .replace(/\bkarim\s+bakhshir\b/gi, 'Karim Bakhsh')
     .replace(/\bgskonam\b/gi, 'jiska naam')
     .replace(/\bgska\s+nam\b/gi, 'jiska naam')
@@ -195,7 +246,9 @@ export function normalizeMultilingualPronunciation(rawText: string): string {
  * Translates Urdu accounting/command tokens while preserving proper nouns written in Urdu script (e.g. ابراہیم).
  */
 export function translateUrduCommandVocabulary(rawText: string): string {
-  let out = rawText;
+  let out = rawText
+    .replace(/نوٹ\s+میں\s+(?:یہ\s+)?لکھو\s+(?:کہ\s+)?/g, 'notes mein likho ke ')
+    .replace(/جی[،,]?\s*نوٹ\s+میں\s+لکھو\s+(?:کہ\s+)?/g, 'notes mein likho ke ');
 
   // Compound Urdu numbers first (note: JS \b does NOT match Arabic/Urdu Unicode word boundaries)
   const compoundNumbers: Array<[RegExp, string]> = [
@@ -217,10 +270,52 @@ export function translateUrduCommandVocabulary(rawText: string): string {
   const keys = Object.keys(URDU_ACCOUNTING_VOCAB).sort((a, b) => b.length - a.length);
   for (const k of keys) {
     const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const tokenRe = new RegExp(`(^|\\s)${escaped}(?=\\s|$|[.,!?۔])`, 'g');
+    const tokenRe = new RegExp(`(^|\\s)${escaped}(?=\\s|$|[.,!?۔،:;؛])`, 'g');
     out = out.replace(tokenRe, `$1${URDU_ACCOUNTING_VOCAB[k]}`);
   }
   return out.replace(/\s+/g, ' ').trim();
+}
+
+export type VoiceOutputMode = 'preserve' | 'english' | 'urdu';
+
+const URDU_BUSINESS_NOTE_TRANSLATIONS: Array<[RegExp, string]> = [
+  [/(?:customer\s+ko\s+)?udhaar\s+par\s+(?:saman|سامان)\s+(?:diya\s+gaya\s+hai|دیا\s+گیا\s+ہے)|ادھار\s+پر\s+سامان\s+دیا\s+گیا\s+ہے/i, 'Goods supplied on credit (udhaar)'],
+  [/نقد\s+ادائیگی|cash\s+diya/i, 'Cash payment made'],
+  [/ایڈوانس\s+(?:وصول|جمع)|advance\s+jama/i, 'Advance payment received'],
+];
+
+/**
+ * Formats extracted text into the configured output language mode without ever losing
+ * person-name identity (transliterates names, never translates names literally).
+ */
+export function formatOutputByMode(
+  text: string,
+  fieldType: 'name' | 'notes' | 'address',
+  mode: VoiceOutputMode
+): string {
+  const clean = text.trim();
+  if (!clean || mode === 'preserve') return clean;
+
+  if (fieldType === 'name') {
+    const lower = clean.toLowerCase();
+    for (const entry of PAKISTANI_NAMES_VOCAB) {
+      const matched =
+        clean === entry.urduScript ||
+        lower === entry.canonicalEn.toLowerCase() ||
+        entry.variants.some((v) => v === lower);
+      if (matched) {
+        return mode === 'urdu' ? entry.urduScript : entry.canonicalEn;
+      }
+    }
+    return clean;
+  }
+
+  if (fieldType === 'notes' && mode === 'english') {
+    for (const [re, eng] of URDU_BUSINESS_NOTE_TRANSLATIONS) {
+      if (re.test(clean)) return eng;
+    }
+  }
+  return clean;
 }
 
 export interface NameResolutionResult {

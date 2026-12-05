@@ -255,16 +255,26 @@ export function GlobalVoiceBar() {
                   <strong>Missing:</strong> {va.missingInfo}
                 </div>
               )}
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <span>Lang:</span>
                 <select
                   value={va.language}
                   onChange={(e) => va.setLanguage(e.target.value as 'en' | 'ur' | 'auto')}
                   className="px-2 py-1 rounded border bg-white text-xs"
                 >
-                  <option value="en">English / Roman Urdu (Whisper)</option>
+                  <option value="auto">Auto-Detect Urdu/EN (Whisper)</option>
                   <option value="ur">Urdu (Whisper)</option>
-                  <option value="auto">Auto-Detect (Whisper)</option>
+                  <option value="en">English / Roman Urdu</option>
+                </select>
+                <span>Output:</span>
+                <select
+                  value={va.outputMode}
+                  onChange={(e) => va.setOutputMode(e.target.value as 'preserve' | 'english' | 'urdu')}
+                  className="px-2 py-1 rounded border bg-white text-xs"
+                >
+                  <option value="preserve">Preserve Spoken</option>
+                  <option value="english">English Script</option>
+                  <option value="urdu">Urdu Script</option>
                 </select>
                 <button onClick={va.clearConversation} className="px-2 py-1 rounded border bg-white hover:bg-slate-100 text-[11px]">
                   Clear History
@@ -342,6 +352,9 @@ export function GlobalVoiceBar() {
               <div className="md:col-span-3">Final Transcript: {va.finalTranscript || '—'}</div>
               <div className="md:col-span-2">Current Interpreted Intent: {va.interpretedCommand || '—'}</div>
               <div>Last Successful Op: {va.lastSuccessOp || '—'}</div>
+              <div className="md:col-span-3">
+                Field States: {Object.keys(va.fieldStates).length ? Object.entries(va.fieldStates).map(([k, v]) => `${k}=${v}`).join(' | ') : 'none'}
+              </div>
               <div className="md:col-span-3 text-red-300">
                 Last Error: {va.errorMessage || 'None'}
                 {va.errorLog.length > 0 ? ` | Recent: ${va.errorLog.slice(-2).map((e) => `[${e.time}] ${e.message}`).join('; ')}` : ''}

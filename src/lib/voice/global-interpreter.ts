@@ -196,12 +196,14 @@ export type GlobalControlAction =
   | 'REPEAT'
   | 'CANCEL'
   | 'CLEAR_CONVERSATION'
+  | 'REOPEN_FORM'
+  | 'RESET_FORM'
   | 'GO_BACK'
   | 'OPEN_DASHBOARD'
   | 'HELP';
 
 export function detectGlobalControl(rawText: string): GlobalControlAction | null {
-  const lower = rawText.toLowerCase().replace(/[.,!?۔]/g, '').trim();
+  const lower = normalizeRomanUrduPhonetics(rawText).toLowerCase().replace(/[.,!?۔]/g, '').trim();
   if (!lower) return null;
 
   if (/^(turn\s+(?:off\s+)?voice(?:\s+assistant)?(?:\s+off)?|voice\s+off|disable\s+(?:voice(?:\s+assistant)?|assistant)|stop\s+listening(?:\s+permanently)?|mic\s+off|band\s+kar\s+do\s+voice)$/.test(lower)) {
@@ -211,8 +213,10 @@ export function detectGlobalControl(rawText: string): GlobalControlAction | null
   if (/^(resume|resume\s+listening|continue|dobara\s+chalu|start\s+listening)$/.test(lower)) return 'RESUME';
   if (/^(repeat|repeat\s+last|dobara\s+bolo|kya\s+kaha)$/.test(lower)) return 'REPEAT';
   if (/^(clear\s+conversation|clear\s+history|reset\s+conversation)$/.test(lower)) return 'CLEAR_CONVERSATION';
+  if (/^(back\s+to\s+form|form\s+dobara\s+kholo|reopen\s+form|continue\s+editing)$/.test(lower)) return 'REOPEN_FORM';
+  if (/^(reset\s+form|form\s+reset\s+karo|clear\s+form)$/.test(lower)) return 'RESET_FORM';
   if (/^(cancel\s+current\s+task|cancel\s+task)$/.test(lower)) return 'CANCEL';
-  if (/^(go\s+back|back|peeche\s+jao|pichlay\s+page\s+par\s+jao|wapas\s+jao)$/.test(lower)) return 'GO_BACK';
+  if (/^(go\s+back|back|peeche\s+jao|pichlay\s+page\s+par\s+jao|wapas\s+jao|is\s+page\s+se\s+bahar\s+jao)$/.test(lower)) return 'GO_BACK';
   if (/^(?:(?:open|go\s+to|return\s+to)\s+(?:the\s+)?dashboard|dashboard(?:\s+par\s+(?:wapas\s+)?jao|\s+kholo)?|home)$/.test(lower)) {
     return 'OPEN_DASHBOARD';
   }
@@ -276,7 +280,7 @@ export function detectFormReviewCommand(rawText: string): boolean {
 
 export function isExplicitConfirmation(rawText: string): boolean {
   const lower = normalizeRomanUrduPhonetics(rawText).toLowerCase().replace(/[.,!?۔]/g, '').trim();
-  return /^(confirm|yes|yes\s+save|yes\s+save\s+it|yes\s+confirm|yes\s+confirm\s+and\s+save|confirm\s+and\s+save|ab\s+confirm\s+and\s+save\s+kar\s+do|confirm\s+and\s+save\s+kar\s+do|confirm\s+and\s+save\s+this\s+(?:customer|vendor|sale|purchase|expense)|yes\s+discard|discard|discard\s+it|save|save\s+it|save\s+this|confirm\s+sale|confirm\s+purchase|confirm\s+saving|save\s+this\s+transaction|haan|ji\s+haan|haan\s+save|confirm\s+karo|save\s+karo|محفوظ\s+کریں)$/.test(
+  return /^(confirm|yes|yes\s+save|yes\s+save\s+it|yes\s+confirm|yes\s+confirm\s+and\s+save|confirm\s+and\s+save|ab\s+confirm\s+and\s+save\s+kar\s+do|confirm\s+and\s+save\s+kar\s+do|confirm\s+and\s+save\s+this\s+(?:customer|vendor|sale|purchase|expense)|save\s+it|save\s+this|save\s+kar\s+do|yes\s+discard|discard|discard\s+it|save|confirm\s+sale|confirm\s+purchase|confirm\s+saving|save\s+this\s+transaction|haan|ji\s+haan|haan\s+save|confirm\s+karo|save\s+karo|accept|keep\s+this\s+number|محفوظ\s+کریں)$/.test(
     lower
   );
 }
@@ -297,10 +301,20 @@ export function splitSequentialCommands(rawText: string): string[] {
   const trimmed = normalizeRomanUrduPhonetics(rawText);
   if (!trimmed) return [];
 
+  // Keep compound authorization phrases ("confirm and save" / "save and confirm") atomic
+  const protectedText = trimmed
+    .replace(/\bconfirm\s+and\s+save\b/gi, '__CONFIRM_AND_SAVE__')
+    .replace(/\bsave\s+and\s+confirm\b/gi, '__SAVE_AND_CONFIRM__');
+
   // First split explicit strong sequence boundaries without matching inside words like "address"
-  const roughParts = trimmed
-    .split(/\s*(?:\band\s+then\b|\baur\s+phir\b|\bthen\b|\bphir\b|;)\s*|(?:\s*,\s*|\s+\band\b\s+|\s+\baur\b\s+)(?=(?:open\b|go\s+to\b|return\s+to\b|click\b|press\b|create\b|add\b|make\b|save\b|confirm\b|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|enter\s+(?:the\s+)?(?:name|phone|address)\b|prepare\b|now\s+|ab\s+|scroll\b|neeche\s+scroll\b|upar\s+scroll\b|customer\s+save\b|vendor\s+save\b|customers?\s+page\b|vendors?\s+page\b|sales?\s+page\b|expense\s+page\b|dashboard\b))/i)
-    .map((s) => s.trim())
+  const roughParts = protectedText
+    .split(/\s*(?:\band\s+then\b|\baur\s+phir\b|\bthen\b|\bphir\b|;)\s*|(?:\s*,\s*|\s+\band\b\s+|\s+\baur\b\s+)(?=(?:open\b|go\s+to\b|return\s+to\b|click\b|press\b|create\b|add\b|make\b|save\b|confirm\b|__CONFIRM_AND_SAVE__|__SAVE_AND_CONFIRM__|cancel\b|discard\b|close\b|print\b|purchase\b|sell\b|receive\b|show\b|find\b|search\b|enter\s+(?:the\s+)?(?:name|phone|address)\b|prepare\b|now\s+|ab\s+|scroll\b|neeche\s+scroll\b|upar\s+scroll\b|customer\s+save\b|vendor\s+save\b|customers?\s+page\b|vendors?\s+page\b|sales?\s+page\b|expense\s+page\b|dashboard\b))/i)
+    .map((s) =>
+      s
+        .replace(/__CONFIRM_AND_SAVE__/g, 'confirm and save')
+        .replace(/__SAVE_AND_CONFIRM__/g, 'save and confirm')
+        .trim()
+    )
     .filter(Boolean);
 
   if (roughParts.length <= 1) return [trimmed];
@@ -592,17 +606,43 @@ export function normalizeSpokenText(rawText: string): string {
   return replaceWordNumbers(normalizeDigits(rawText)).trim();
 }
 
-export function extractPhonePK(text: string): string {
-  const digitsOnly = text.replace(/[\s-]/g, '');
-  const m = digitsOnly.match(/(?:\+?92|0)?3\d{9}/);
-  if (m) {
-    const raw = m[0];
-    if (raw.startsWith('92')) return '0' + raw.slice(2);
-    if (raw.startsWith('+92')) return '0' + raw.slice(3);
-    if (raw.startsWith('3')) return '0' + raw;
-    return raw;
+export interface ExtractedPhoneResult {
+  phone: string;
+  digitsCount: number;
+  isComplete: boolean;
+}
+
+export function extractPhoneDetailed(text: string): ExtractedPhoneResult {
+  // Exclude 13-digit CNIC patterns before matching phone numbers
+  const withoutCnic = text.replace(/\b\d{5}[-\s]?\d{7}[-\s]?\d\b/g, ' ');
+  const digitsOnly = withoutCnic.replace(/[^0-9+]/g, '');
+
+  const fullMob = digitsOnly.match(/(?:\+?92|0)?(3\d{9})/);
+  if (fullMob) {
+    const p = '0' + fullMob[1];
+    return { phone: p, digitsCount: p.length, isComplete: true };
   }
-  return '';
+
+  // Pakistani landline e.g. 02134567890 (10-11 digits) or partial spoken mobile (7-10 digits, e.g., 031234567)
+  const partialOrLandline = digitsOnly.match(/(0(?:2\d|3\d|4\d|5\d|6\d|7\d|8\d|9\d)\d{5,8})/);
+  if (partialOrLandline) {
+    const p = partialOrLandline[1];
+    return { phone: p, digitsCount: p.length, isComplete: p.length >= 10 };
+  }
+
+  // Fallback: any 7-11 standalone digits when user explicitly answers phone prompt
+  const genericDigits = digitsOnly.match(/(\d{7,12})/);
+  if (genericDigits) {
+    const p = genericDigits[1];
+    return { phone: p, digitsCount: p.length, isComplete: p.length >= 10 };
+  }
+
+  return { phone: '', digitsCount: 0, isComplete: false };
+}
+
+export function extractPhonePK(text: string): string {
+  const res = extractPhoneDetailed(text);
+  return res.isComplete ? res.phone : '';
 }
 
 export function extractCnicPK(text: string): string {
@@ -636,9 +676,9 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
   }
 
   // Name extraction:
-  // Supports: "name Ibrahim", "Name mein Ibrahim likho", "Customer ka naam ابراہیم likho", "jiska naam Nasr hoga"
+  // Supports: "name Ibrahim", "Enter the customer name as Nasr", "Name mein Ibrahim likho", "Customer ka naam ابراہیم likho", "jiska naam Nasr hoga"
   const namePatterns = [
-    /(?:jiska\s+naam|customer\s+named|customer\s+name|vendor\s+named|vendor\s+name|ka\s+naam|name\s+mein|naam\s+mein|named|name\s+is|name|naam)\s+([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|phone|number|cnic|address|opening|debit|credit|balance|notes?|hoga|hai|rakho|enter|likho|karo|save|$))/i,
+    /(?:jiska\s+naam|customer\s+named|customer\s+name\s+(?:is|as)|customer\s+name|vendor\s+named|vendor\s+name\s+(?:is|as)|vendor\s+name|ka\s+naam|name\s+mein|naam\s+mein|named|name\s+is|name\s+as|name|naam)\s+([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|phone|contact|number|cnic|address|opening|debit|credit|balance|notes?|hoga|hai|aur|rakho|enter|likho|karo|save|$))/i,
   ];
   let matchedName = '';
   for (const re of namePatterns) {
@@ -649,7 +689,7 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
     }
   }
   if (matchedName) {
-    name = matchedName.replace(/\b(is|hai|hoga|rakho|enter|likho|karo)\b$/i, '').trim();
+    name = matchedName.replace(/\b(is|as|hai|hoga|rakho|enter|likho|karo)\b$/i, '').trim();
   } else if (!name) {
     const strippedForLead = norm
       .replace(
@@ -658,30 +698,35 @@ export function extractCustomerFields(rawText: string, existing?: CustomerCreate
       )
       .trim();
     const leadMatch = strippedForLead.match(
-      /^([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|\bphone\b|\bnumber\b|\bcnic\b|\baddress\b|\bopening\b|\blikho\b|$))/i
+      /^([A-Za-z\u0600-\u06FF-]+(?:\s+[A-Za-z\u0600-\u06FF-]+){0,2}?)(?=\s*(?:,|\bphone\b|\bcontact\b|\bnumber\b|\bcnic\b|\baddress\b|\bopening\b|\blikho\b|$))/i
     );
     const candidate = leadMatch?.[1]?.trim() || '';
     const ignoreWords =
-      /^(create|new|another|doosra|customer|vendor|supplier|add|make|open|enter|his|her|the|a|an|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|cnic|address|email|notes?|ek|naya|skip|next|previous)$/i;
+      /^(create|new|another|doosra|customer|vendor|supplier|add|make|open|enter|his|her|the|a|an|yes|no|save|confirm|cancel|debit|credit|due|advance|zero|none|phone|contact|cnic|address|email|notes?|ek|naya|skip|next|previous|accept)$/i;
     if (candidate && !ignoreWords.test(candidate) && !/\b(?:customer|vendor|supplier|opening|balance|debit|credit|scroll)\b/i.test(candidate) && !/^\d+$/.test(candidate)) {
       name = candidate;
     }
   }
 
-  // Address extraction ("address Hub", "Address Hub likho")
+  // Address extraction ("address Hub", "Address Hub likho", "address Hub hai")
   const addrMatch = norm.match(
-    /\baddress\s+(?:is\s+|mein\s+)?([A-Za-z0-9\u0600-\u06FF\s#-]+?)(?=\s*(?:,|phone|cnic|opening|debit|credit|balance|notes?|enter|likho|karo|$))/i
+    /\baddress\s+(?:is\s+|as\s+|mein\s+)?([A-Za-z0-9\u0600-\u06FF\s#-]+?)(?=\s*(?:,|phone|contact|cnic|opening|debit|credit|balance|notes?|hai|aur|enter|likho|karo|$))/i
   );
   if (addrMatch && addrMatch[1]) {
     address = addrMatch[1].trim();
   }
 
-  // Notes extraction
-  const notesMatch = norm.match(
-    /\bnotes?\s+(?:is\s+|are\s+|mein\s+)?([A-Za-z0-9\u0600-\u06FF\s.,#-]+?)(?=\s*(?:likho|enter|karo|save|$))/i
+  // Notes extraction (handles prefix verb style "Note mein likho ke X" AND suffix/direct style "Notes mein X likho" / "notes X")
+  const notesPrefixStyle = norm.match(
+    /\bnotes?\s*(?:mein|me|in)?\s*(?:ye\s+)?(?:likho|write\s+karo|write|enter\s+karo|add\s+karo|likh\s+do)?\s*(?:ke|ki|that|:|-)\s*(.+)$/i
   );
-  if (notesMatch && notesMatch[1]) {
-    notes = notesMatch[1].trim();
+  const notesSuffixStyle = norm.match(
+    /\bnotes?(?:\s*:\s*|\s+(?:(?:is|are|mein)\s+)?)(?!likho\b|write\b|enter\b|mein\b|is\b|are\b)([A-Za-z0-9\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF\s.,#-]*?)(?=\s*(?:likho|enter|karo|save|$))/i
+  );
+  if (notesPrefixStyle?.[1]?.trim()) {
+    notes = notesPrefixStyle[1].replace(/[۔.]+$/g, '').trim();
+  } else if (notesSuffixStyle?.[1]?.trim()) {
+    notes = notesSuffixStyle[1].trim();
   }
 
   // Opening balance + accounting direction
